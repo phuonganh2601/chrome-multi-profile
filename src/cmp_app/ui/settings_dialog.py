@@ -239,11 +239,11 @@ class SettingsDialog(QDialog):
         self.load_mode_combo = QComboBox()
         self.load_mode_combo.addItem(
             "CDP Pipe — Extensions.loadUnpacked (Khuyến nghị, tương thích Chrome 137+)",
-            ExtensionLoadMode.CDP_PIPE,
+            ExtensionLoadMode.CDP_PIPE.value,
         )
         self.load_mode_combo.addItem(
             "Cờ --load-extension + CDP WebSocket (Dành cho Chromium / Chrome for Testing)",
-            ExtensionLoadMode.LOAD_EXTENSION_FLAG,
+            ExtensionLoadMode.LOAD_EXTENSION_FLAG.value,
         )
         mode_form.addRow("Chế độ nạp Extension:", self.load_mode_combo)
 
@@ -253,8 +253,31 @@ class SettingsDialog(QDialog):
         mode_form.addRow("", self.embed_chk)
 
         layout.addWidget(mode_group)
+
+        # Persistent Data Directory info
+        data_group = QGroupBox("Thư mục lưu cấu hình & dữ liệu Profile (giữ nguyên khi cập nhật app)")
+        data_form = QFormLayout(data_group)
+        data_row = QHBoxLayout()
+        data_path_edit = QLineEdit(str(self._data_dir))
+        data_path_edit.setReadOnly(True)
+        open_data_btn = QPushButton("Mở thư mục")
+        open_data_btn.setIcon(get_icon("folder", size=14))
+        open_data_btn.setIconSize(QSize(14, 14))
+        open_data_btn.setFixedSize(124, 32)
+        open_data_btn.clicked.connect(self._open_data_dir)
+        data_row.addWidget(data_path_edit, 1)
+        data_row.addWidget(open_data_btn)
+        data_form.addRow("Nơi lưu config.json:", data_row)
+        layout.addWidget(data_group)
+
         layout.addStretch()
         return page
+
+    def _open_data_dir(self) -> None:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._data_dir)))
 
     def _populate(self) -> None:
         ext = self._config.extension
@@ -269,7 +292,7 @@ class SettingsDialog(QDialog):
 
         self._populate_detected_browsers()
         self.chrome_path_edit.setText(self._config.chrome_binary_path)
-        idx = self.load_mode_combo.findData(self._config.extension_load_mode)
+        idx = self.load_mode_combo.findData(self._config.extension_load_mode.value)
         if idx >= 0:
             self.load_mode_combo.setCurrentIndex(idx)
         self.embed_chk.setChecked(self._config.embed_browsers)
@@ -438,7 +461,10 @@ class SettingsDialog(QDialog):
             )
             return
         self._config.chrome_binary_path = chrome_path
-        self._config.extension_load_mode = self.load_mode_combo.currentData()
+        raw_mode = self.load_mode_combo.currentData() or ExtensionLoadMode.CDP_PIPE.value
+        self._config.extension_load_mode = (
+            raw_mode if isinstance(raw_mode, ExtensionLoadMode) else ExtensionLoadMode(str(raw_mode))
+        )
         self._config.embed_browsers = self.embed_chk.isChecked()
         self._config.extension = self._current_ext_config()
         self.accept()

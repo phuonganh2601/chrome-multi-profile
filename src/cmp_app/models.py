@@ -43,6 +43,13 @@ class ProxyConfig:
     ssh_private_key_path: str = ""
     enabled: bool = False
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.proxy_type, ProxyType):
+            try:
+                self.proxy_type = ProxyType(str(self.proxy_type).lower())
+            except ValueError:
+                self.proxy_type = ProxyType.DIRECT
+
     def is_active(self) -> bool:
         return (
             self.enabled
@@ -58,8 +65,13 @@ class ProxyConfig:
         return f"{self.proxy_type.label} {auth}{self.host}:{self.port}"
 
     def to_dict(self) -> dict[str, Any]:
+        pt = (
+            self.proxy_type
+            if isinstance(self.proxy_type, ProxyType)
+            else ProxyType(str(self.proxy_type).lower())
+        )
         return {
-            "proxy_type": self.proxy_type.value,
+            "proxy_type": pt.value,
             "host": self.host,
             "port": int(self.port),
             "username": self.username,
@@ -171,10 +183,22 @@ class AppConfig:
     extension: ExtensionConfig = field(default_factory=ExtensionConfig)
     profiles: list[ProfileConfig] = field(default_factory=list)
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.extension_load_mode, ExtensionLoadMode):
+            try:
+                self.extension_load_mode = ExtensionLoadMode(str(self.extension_load_mode))
+            except ValueError:
+                self.extension_load_mode = ExtensionLoadMode.CDP_PIPE
+
     def to_dict(self) -> dict[str, Any]:
+        mode = (
+            self.extension_load_mode
+            if isinstance(self.extension_load_mode, ExtensionLoadMode)
+            else ExtensionLoadMode(str(self.extension_load_mode))
+        )
         return {
             "chrome_binary_path": self.chrome_binary_path,
-            "extension_load_mode": self.extension_load_mode.value,
+            "extension_load_mode": mode.value,
             "embed_browsers": bool(self.embed_browsers),
             "extension": self.extension.to_dict(),
             "profiles": [p.to_dict() for p in self.profiles],

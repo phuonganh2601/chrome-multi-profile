@@ -122,3 +122,52 @@ def test_add_duplicate_persist_and_tab_close_button(
         assert win2._config.profiles[1].proxy.password == "ssh_secret_password"
     finally:
         win2.close()
+
+
+def test_profile_and_settings_dialogs_save_real_enums_to_disk(qapp, tmp_path: Path) -> None:
+    from cmp_app.models import ExtensionLoadMode
+
+    store = ConfigStore(data_dir=tmp_path)
+    cfg = store.load()
+    pm = ProxyBridgeManager()
+    try:
+        # 1. Edit Profile 1 via real ProfileDialog._on_save() with SOCKS5 proxy
+        pdlg = ProfileDialog(pm, profile=cfg.profiles[0])
+        pdlg.name_edit.setText("Profile 1 Updated")
+        pdlg.quick_paste_edit.setText("socks5://u1:p1@1.2.3.4:1080")
+        pdlg._on_quick_parse()
+        pdlg._on_save()
+        updated = pdlg.get_profile()
+        assert type(updated.proxy.proxy_type) is ProxyType
+        store.update_profile(cfg, updated)
+        pdlg.close()
+
+        # 2. Add Profile 2 via real ProfileDialog._on_save() with SSH proxy
+        pdlg2 = ProfileDialog(pm, default_name="Profile 2 SSH")
+        pdlg2.quick_paste_edit.setText("ssh://root:pw22@5.6.7.8:22")
+        pdlg2._on_quick_parse()
+        pdlg2._on_save()
+        created = pdlg2.get_profile()
+        assert type(created.proxy.proxy_type) is ProxyType
+        store.add_profile(cfg, created)
+        pdlg2.close()
+
+        # 3. Save Settings via real SettingsDialog._on_save()
+        sdlg = SettingsDialog(cfg, store.data_dir)
+        sdlg.repo_url_edit.setText("https://github.com/org/private-ext.git")
+        sdlg.token_edit.setText("github_pat_example_123")
+        sdlg.load_mode_combo.setCurrentIndex(1)
+        sdlg._on_save()
+        saved_cfg = sdlg.get_config()
+        assert type(saved_cfg.extension_load_mode) is ExtensionLoadMode
+        store.save(saved_cfg)
+        sdlg.close()
+    finally:
+        pm.shutdown()
+
+    reloaded = store.load()
+    assert [p.name for p in reloaded.profiles] == ["Profile 1 Updated", "Profile 2 SSH"]
+    assert reloaded.profiles[0].proxy.proxy_type is ProxyType.SOCKS5
+    assert reloaded.profiles[1].proxy.proxy_type is ProxyType.SSH
+    assert reloaded.extension_load_mode is ExtensionLoadMode.LOAD_EXTENSION_FLAG
+    assert reloaded.extension.github_token == "github_pat_example_123"

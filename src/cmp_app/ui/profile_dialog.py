@@ -127,7 +127,7 @@ class ProfileDialog(QDialog):
 
         self.type_combo = QComboBox()
         for pt in ProxyType:
-            self.type_combo.addItem(pt.label, pt)
+            self.type_combo.addItem(pt.label, pt.value)
         self.type_combo.currentIndexChanged.connect(self._on_proxy_type_changed)
         proxy_form.addRow("Giao thức:", self.type_combo)
 
@@ -207,6 +207,15 @@ class ProfileDialog(QDialog):
         footer.addWidget(save_btn)
         root.addLayout(footer)
 
+    def _current_proxy_type(self) -> ProxyType:
+        raw = self.type_combo.currentData()
+        if isinstance(raw, ProxyType):
+            return raw
+        try:
+            return ProxyType(str(raw or ProxyType.DIRECT.value).lower())
+        except ValueError:
+            return ProxyType.DIRECT
+
     def _populate(self) -> None:
         self.name_edit.setText(self._profile.name)
         self.url_edit.setText(self._profile.startup_url)
@@ -223,7 +232,7 @@ class ProfileDialog(QDialog):
             self.proxy_enabled_chk.setChecked(
                 proxy.enabled and proxy.proxy_type != ProxyType.DIRECT
             )
-            type_idx = self.type_combo.findData(proxy.proxy_type)
+            type_idx = self.type_combo.findData(proxy.proxy_type.value)
             if type_idx >= 0:
                 self.type_combo.setCurrentIndex(type_idx)
         finally:
@@ -238,14 +247,14 @@ class ProfileDialog(QDialog):
         self._refresh_proxy_fields_state()
 
     def _on_proxy_toggle(self, checked: bool) -> None:
-        if checked and self.type_combo.currentData() == ProxyType.DIRECT:
-            idx = self.type_combo.findData(ProxyType.SOCKS5)
+        if checked and self._current_proxy_type() == ProxyType.DIRECT:
+            idx = self.type_combo.findData(ProxyType.SOCKS5.value)
             if idx >= 0:
                 self.type_combo.setCurrentIndex(idx)
         self._refresh_proxy_fields_state()
 
     def _on_proxy_type_changed(self) -> None:
-        pt: ProxyType = self.type_combo.currentData()
+        pt = self._current_proxy_type()
         if pt == ProxyType.DIRECT:
             self.proxy_enabled_chk.setChecked(False)
         elif not self.proxy_enabled_chk.isChecked():
@@ -258,7 +267,7 @@ class ProfileDialog(QDialog):
 
     def _refresh_proxy_fields_state(self) -> None:
         enabled = self.proxy_enabled_chk.isChecked()
-        pt: ProxyType = self.type_combo.currentData()
+        pt = self._current_proxy_type()
         active = enabled and pt != ProxyType.DIRECT
         for widget in (
             self.quick_paste_edit,
@@ -293,10 +302,10 @@ class ProfileDialog(QDialog):
         if not raw:
             return
         try:
-            cur_type: ProxyType = self.type_combo.currentData()
+            cur_type = self._current_proxy_type()
             parsed = parse_proxy_string(raw, default_type=cur_type)
             self.proxy_enabled_chk.setChecked(True)
-            idx = self.type_combo.findData(parsed.proxy_type)
+            idx = self.type_combo.findData(parsed.proxy_type.value)
             if idx >= 0:
                 self.type_combo.setCurrentIndex(idx)
             self.host_edit.setText(parsed.host)
@@ -310,7 +319,7 @@ class ProfileDialog(QDialog):
 
     def _build_proxy_config(self) -> ProxyConfig:
         enabled = self.proxy_enabled_chk.isChecked()
-        pt: ProxyType = self.type_combo.currentData()
+        pt = self._current_proxy_type()
         if not enabled or pt == ProxyType.DIRECT:
             return ProxyConfig(proxy_type=ProxyType.DIRECT, enabled=False)
         return ProxyConfig(
