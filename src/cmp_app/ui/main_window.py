@@ -1,4 +1,4 @@
-"""Frameless MainWindow with unified 34px title/tab bar, pure-web tabs, and Portrait (0,0) default."""
+"""Frameless MainWindow with 42px unified title/tab bar, Portrait 480px default, and Landscape 3-pane mode."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
+    QColor,
     QKeySequence,
     QMouseEvent,
     QShortcut,
@@ -50,10 +51,13 @@ from cmp_app.ui.settings_dialog import SettingsDialog
 from cmp_app.ui.workers import FunctionWorker
 
 _RESIZE_MARGIN = 5
+PORTRAIT_DEFAULT_WIDTH = 480
+LANDSCAPE_MAX_PANES = 3
+LANDSCAPE_MAX_PANE_WIDTH = 480
 
 
-def _format_web_tab_title(web_title: str, fallback_name: str, max_len: int = 16) -> str:
-    """Format a live page title concisely for narrow portrait tabs."""
+def _format_web_tab_title(web_title: str, fallback_name: str, max_len: int = 18) -> str:
+    """Format a live page title concisely for tabs."""
     cleaned = (web_title or "").strip()
     if not cleaned or cleaned.lower() in ("about:blank", "untitled", "new tab"):
         cleaned = fallback_name
@@ -63,7 +67,7 @@ def _format_web_tab_title(web_title: str, fallback_name: str, max_len: int = 16)
 
 
 class _DragStripWidget(QWidget):
-    """Empty space inside the unified 34px tab bar that drags/maximizes the frameless window."""
+    """Draggable area inside the unified 42px tab bar that moves/maximizes the frameless window."""
 
     drag_requested = Signal(QPoint)
     double_clicked = Signal()
@@ -90,7 +94,7 @@ class _DragStripWidget(QWidget):
 
 
 class _UnifiedTabBar(QTabBar):
-    """Compact tab bar that supports empty-space window drag, double-click max, and right-click menus."""
+    """Comfortable tab bar supporting empty-space window drag, double-click max, and right-click menus."""
 
     empty_drag_requested = Signal(QPoint)
     empty_double_clicked = Signal()
@@ -102,7 +106,7 @@ class _UnifiedTabBar(QTabBar):
         self.setUsesScrollButtons(True)
         self.setMovable(False)
         self.setElideMode(Qt.TextElideMode.ElideNone)
-        self.setIconSize(QSize(13, 13))
+        self.setIconSize(QSize(14, 14))
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton and self.tabAt(event.position().toPoint()) == -1:
@@ -120,7 +124,7 @@ class _UnifiedTabBar(QTabBar):
 
 
 class MainWindow(QMainWindow):
-    """Frameless desktop window with a single 34px tab/title bar and 100% pure-web profile tabs."""
+    """Frameless desktop window: 42px unified bar, Portrait 480px default, Landscape up to 3x480px panes."""
 
     def __init__(self, config_store: ConfigStore | None = None) -> None:
         super().__init__()
@@ -148,6 +152,8 @@ class MainWindow(QMainWindow):
 
         self._tabs_by_profile: dict[str, EmbeddedBrowserTab] = {}
         self._tab_page_titles: dict[str, str] = {}
+        self._mru_order: list[str] = []
+        self._landscape_visible_ids: list[str] = []
         self._workers: set[FunctionWorker] = set()
         self._pending_logs: list[str] = []
         self._is_portrait: bool = True
@@ -166,41 +172,46 @@ class MainWindow(QMainWindow):
         self._tick_timer.start()
 
         self._refresh_all_ui()
-        self.append_log("Ứng dụng Chrome Multi-Profile Manager đã sẵn sàng (chế độ dọc tại 0,0).")
+        self.append_log(
+            f"Ứng dụng Chrome Multi-Profile Manager đã sẵn sàng (chế độ dọc {PORTRAIT_DEFAULT_WIDTH}px tại 0,0)."
+        )
 
     # --- Window Geometry & Frameless Window Controls ---
 
     def _apply_portrait_geometry(self) -> None:
-        """Default startup layout: compact vertical portrait window pinned at top-left (0, 0)."""
+        """Default startup layout: 480px portrait window pinned at (0, 0), freely resizable."""
         if self.isMaximized():
             self.showNormal()
         self._is_portrait = True
         screen = QApplication.primaryScreen()
         if screen is not None:
             avail = screen.availableGeometry()
-            target_w = min(540, max(360, avail.width()))
+            target_w = min(PORTRAIT_DEFAULT_WIDTH, max(360, avail.width()))
             target_h = max(620, avail.height())
             self.resize(target_w, target_h)
             self.move(0, 0)
         else:
-            self.resize(540, 920)
+            self.resize(PORTRAIT_DEFAULT_WIDTH, 920)
             self.move(0, 0)
         self._sync_window_chrome_state()
+        self._sync_browser_stage_layout(focus_profile_id=self._current_profile_id())
 
     def _apply_landscape_geometry(self) -> None:
-        """Switch to comfortable horizontal landscape window size."""
+        """Landscape mode: up to 3 parallel panes side-by-side (each <= 480px, fits 1920x1080)."""
         if self.isMaximized():
             self.showNormal()
         self._is_portrait = False
         screen = QApplication.primaryScreen()
+        ideal_w = LANDSCAPE_MAX_PANES * LANDSCAPE_MAX_PANE_WIDTH + 16
         if screen is not None:
             avail = screen.availableGeometry()
-            target_w = min(1320, avail.width())
-            target_h = min(860, avail.height())
+            target_w = min(ideal_w, avail.width())
+            target_h = min(920, avail.height())
             self.resize(target_w, target_h)
         else:
-            self.resize(1320, 860)
+            self.resize(ideal_w, 900)
         self._sync_window_chrome_state()
+        self._sync_browser_stage_layout(focus_profile_id=self._current_profile_id())
 
     def toggle_orientation(self) -> None:
         if self._is_portrait:
@@ -222,11 +233,11 @@ class MainWindow(QMainWindow):
         self._root_frame.style().polish(self._root_frame)
         if maximized:
             self._root_layout.setContentsMargins(0, 0, 0, 0)
-            self.max_btn.setIcon(get_icon("win_restore", color="#CBD5E1", size=12))
+            self.max_btn.setIcon(get_icon("win_restore", color="#CBD5E1", size=15))
             self.max_btn.setToolTip("Khôi phục kích thước cửa sổ")
         else:
             self._root_layout.setContentsMargins(3, 0, 3, 3)
-            self.max_btn.setIcon(get_icon("win_max", color="#CBD5E1", size=12))
+            self.max_btn.setIcon(get_icon("win_max", color="#CBD5E1", size=15))
             self.max_btn.setToolTip("Phóng to cửa sổ")
         self.dashboard_tab.set_orientation_state(self._is_portrait)
 
@@ -315,22 +326,22 @@ class MainWindow(QMainWindow):
         self._root_layout.setContentsMargins(3, 0, 3, 3)
         self._root_layout.setSpacing(0)
 
-        # --- Single Unified 34px Title + Pinned Home + Tab Bar ---
+        # --- Comfortable Unified 42px Title + Pinned Home + Tab Bar ---
         self.title_tab_bar = QFrame()
-        self.title_tab_bar.setFixedHeight(34)
+        self.title_tab_bar.setFixedHeight(42)
         self.title_tab_bar.setStyleSheet(
             "QFrame { background-color: #1E293B; border-bottom: 1px solid #334155; }"
         )
         bar_lay = QHBoxLayout(self.title_tab_bar)
-        bar_lay.setContentsMargins(3, 0, 0, 0)
+        bar_lay.setContentsMargins(4, 0, 0, 0)
         bar_lay.setSpacing(0)
 
         # Pinned Home button (always visible at top-left even with 10 open profile tabs)
         self.home_btn = QPushButton()
         self.home_btn.setObjectName("PinnedHomeBtn")
-        self.home_btn.setIcon(get_icon("home", color="#F8FAFC", size=14))
-        self.home_btn.setIconSize(QSize(14, 14))
-        self.home_btn.setFixedSize(34, 33)
+        self.home_btn.setIcon(get_icon("home", color="#F8FAFC", size=17))
+        self.home_btn.setIconSize(QSize(17, 17))
+        self.home_btn.setFixedSize(42, 41)
         self.home_btn.setProperty("active", "true")
         self.home_btn.setToolTip("Tổng quan & Quản lý Profile (Alt+Home)")
         self.home_btn.clicked.connect(self.show_dashboard)
@@ -338,7 +349,7 @@ class MainWindow(QMainWindow):
 
         self.tab_bar = _UnifiedTabBar()
         self.tab_bar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.tab_bar.setFixedHeight(33)
+        self.tab_bar.setFixedHeight(41)
         self.tab_bar.setProperty("homeActive", "true")
         self.tab_bar.currentChanged.connect(self._on_active_tab_changed)
         self.tab_bar.tabBarClicked.connect(self._on_profile_tab_clicked)
@@ -350,43 +361,43 @@ class MainWindow(QMainWindow):
 
         # Always-available drag grip right before ─ □ × (works even when 10 tabs fill the bar)
         self._drag_strip = _DragStripWidget()
-        self._drag_strip.setFixedSize(18, 33)
+        self._drag_strip.setFixedSize(20, 41)
         self._drag_strip.setToolTip("Kéo để di chuyển cửa sổ (nhấp đúp để phóng to)")
         self._drag_strip.drag_requested.connect(self._start_window_drag)
         self._drag_strip.double_clicked.connect(self.toggle_maximize)
         bar_lay.addWidget(self._drag_strip, 0)
 
-        # Native-style frameless window controls (─  □  ×)
+        # Windows-11-proportioned horizontal window controls (46x41px each, clean landscape hover)
         self.min_btn = QPushButton()
-        self.min_btn.setIcon(get_icon("win_min", color="#CBD5E1", size=12))
-        self.min_btn.setIconSize(QSize(12, 12))
+        self.min_btn.setIcon(get_icon("win_min", color="#CBD5E1", size=15))
+        self.min_btn.setIconSize(QSize(15, 15))
         self.min_btn.setProperty("winCtrl", "true")
-        self.min_btn.setFixedSize(28, 33)
+        self.min_btn.setFixedSize(46, 41)
         self.min_btn.setToolTip("Thu nhỏ xuống thanh tác vụ")
         self.min_btn.clicked.connect(self.showMinimized)
         bar_lay.addWidget(self.min_btn)
 
         self.max_btn = QPushButton()
-        self.max_btn.setIcon(get_icon("win_max", color="#CBD5E1", size=12))
-        self.max_btn.setIconSize(QSize(12, 12))
+        self.max_btn.setIcon(get_icon("win_max", color="#CBD5E1", size=15))
+        self.max_btn.setIconSize(QSize(15, 15))
         self.max_btn.setProperty("winCtrl", "true")
-        self.max_btn.setFixedSize(28, 33)
+        self.max_btn.setFixedSize(46, 41)
         self.max_btn.setToolTip("Phóng to cửa sổ")
         self.max_btn.clicked.connect(self.toggle_maximize)
         bar_lay.addWidget(self.max_btn)
 
         self.close_btn = QPushButton()
-        self.close_btn.setIcon(get_icon("close", color="#E2E8F0", size=12))
-        self.close_btn.setIconSize(QSize(12, 12))
+        self.close_btn.setIcon(get_icon("close", color="#E2E8F0", size=15))
+        self.close_btn.setIconSize(QSize(15, 15))
         self.close_btn.setProperty("winCtrl", "close")
-        self.close_btn.setFixedSize(30, 33)
+        self.close_btn.setFixedSize(46, 41)
         self.close_btn.setToolTip("Đóng chương trình")
         self.close_btn.clicked.connect(self.close)
         bar_lay.addWidget(self.close_btn)
 
         self._root_layout.addWidget(self.title_tab_bar)
 
-        # --- Full-height Workspace Stack + Collapsible Log (hidden by default) ---
+        # --- Full-height Workspace Stack (Page 0: Dashboard, Page 1: Multi-pane Browser Stage) ---
         self.vertical_splitter = QSplitter(Qt.Orientation.Vertical)
 
         self.page_stack = QStackedWidget()
@@ -408,7 +419,25 @@ class MainWindow(QMainWindow):
         self.dashboard_tab.edit_profile.connect(self.open_edit_profile_dialog)
         self.dashboard_tab.delete_profile.connect(self.delete_profile)
 
+        # Permanent stage hosting all EmbeddedBrowserTab instances without ever reparenting HWNDs
+        self.browser_stage = QWidget()
+        self.browser_stage.setStyleSheet("background-color: #334155;")
+        self.browser_stage_layout = QHBoxLayout(self.browser_stage)
+        self.browser_stage_layout.setContentsMargins(0, 0, 0, 0)
+        self.browser_stage_layout.setSpacing(0)
+
+        # Trailing spacer used ONLY in Landscape mode so 1-2 panes stay <= 480px wide
+        self._stage_spacer = QWidget()
+        self._stage_spacer.setStyleSheet("background-color: #0B1120;")
+        self._stage_spacer.setMinimumWidth(0)
+        self._stage_spacer.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
+        self._stage_spacer.setVisible(False)
+        self.browser_stage_layout.addWidget(self._stage_spacer, 0)
+
         self.page_stack.addWidget(self.dashboard_tab)
+        self.page_stack.addWidget(self.browser_stage)
 
         # Collapsible Activity Log drawer (hidden by default)
         self.log_drawer = QWidget()
@@ -460,6 +489,8 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+W"), self, activated=self._close_current_profile_tab)
         QShortcut(QKeySequence("Alt+Home"), self, activated=self.show_dashboard)
 
+    # --- Portrait / Landscape Multi-Pane Layout Engine ---
+
     def _set_home_active_visual(self, active: bool) -> None:
         self._home_active = active
         self.home_btn.setProperty("active", "true" if active else "false")
@@ -469,12 +500,118 @@ class MainWindow(QMainWindow):
         self.tab_bar.style().unpolish(self.tab_bar)
         self.tab_bar.style().polish(self.tab_bar)
 
+    def _promote_profile_visibility(self, profile_id: str) -> None:
+        """Record MRU focus and assign a slot in Landscape's 3-pane parallel view."""
+        if profile_id not in self._tabs_by_profile:
+            return
+        if profile_id in self._mru_order:
+            self._mru_order.remove(profile_id)
+        self._mru_order.insert(0, profile_id)
+
+        # Prune closed profiles first
+        self._landscape_visible_ids = [
+            pid for pid in self._landscape_visible_ids if pid in self._tabs_by_profile
+        ]
+        if profile_id in self._landscape_visible_ids:
+            return
+        if len(self._landscape_visible_ids) < LANDSCAPE_MAX_PANES:
+            self._landscape_visible_ids.append(profile_id)
+        else:
+            # Replace the least-recently-used visible slot in-place so other panes stay steady
+            def _mru_rank(pid: str) -> int:
+                return self._mru_order.index(pid) if pid in self._mru_order else 9999
+
+            lru_idx = max(
+                range(len(self._landscape_visible_ids)),
+                key=lambda i: _mru_rank(self._landscape_visible_ids[i]),
+            )
+            self._landscape_visible_ids[lru_idx] = profile_id
+
+    def visible_profile_ids(self) -> list[str]:
+        """Return the ordered list of profile IDs currently displayed in the browser stage."""
+        if self._home_active or not self._tabs_by_profile:
+            return []
+        active_pid = self._current_profile_id()
+        if self._is_portrait:
+            return [active_pid] if active_pid in self._tabs_by_profile else []
+
+        # Landscape mode: keep up to 3 open profiles simultaneously visible
+        vis = [pid for pid in self._landscape_visible_ids if pid in self._tabs_by_profile]
+        if active_pid and active_pid in self._tabs_by_profile and active_pid not in vis:
+            if len(vis) < LANDSCAPE_MAX_PANES:
+                vis.append(active_pid)
+            else:
+                vis[-1] = active_pid
+        for pid in self._mru_order:
+            if len(vis) >= LANDSCAPE_MAX_PANES:
+                break
+            if pid in self._tabs_by_profile and pid not in vis:
+                vis.append(pid)
+        for pid in self._tabs_by_profile:
+            if len(vis) >= LANDSCAPE_MAX_PANES:
+                break
+            if pid not in vis:
+                vis.append(pid)
+        self._landscape_visible_ids = vis[:LANDSCAPE_MAX_PANES]
+        return list(self._landscape_visible_ids)
+
+    def _sync_browser_stage_layout(self, focus_profile_id: str = "") -> None:
+        """Synchronize visible panes, <=480px Landscape caps, Chrome visibility, and tab accents."""
+        if self._home_active or not self._tabs_by_profile:
+            self.page_stack.setCurrentWidget(self.dashboard_tab)
+            for tab in self._tabs_by_profile.values():
+                tab.setVisible(False)
+                tab.set_tab_active(False)
+            self._refresh_tab_parallel_highlights(set(), "")
+            return
+
+        vis_list = self.visible_profile_ids()
+        vis_set = set(vis_list)
+        if not vis_set:
+            self.show_dashboard()
+            return
+
+        self.page_stack.setCurrentWidget(self.browser_stage)
+        self.browser_stage_layout.setSpacing(2 if len(vis_set) > 1 else 0)
+        # In Portrait mode the active tab fills full window width (user-resizable);
+        # in Landscape mode each pane is capped at <= 480px so trailing spacer absorbs extra width.
+        self._stage_spacer.setVisible(not self._is_portrait)
+
+        primary_pid = focus_profile_id if focus_profile_id in vis_set else (vis_list[0] if vis_list else "")
+
+        for pid, tab in self._tabs_by_profile.items():
+            if pid in vis_set:
+                if self._is_portrait:
+                    tab.setMinimumWidth(0)
+                    tab.setMaximumWidth(16777215)
+                else:
+                    tab.setMinimumWidth(260)
+                    tab.setMaximumWidth(LANDSCAPE_MAX_PANE_WIDTH)
+                tab.setVisible(True)
+                tab.set_tab_active(True, focus=(pid == primary_pid))
+            else:
+                tab.setVisible(False)
+                tab.set_tab_active(False)
+
+        self._refresh_tab_parallel_highlights(vis_set, primary_pid)
+
+    def _refresh_tab_parallel_highlights(self, visible_set: set[str], primary_pid: str) -> None:
+        """Highlight secondary simultaneously-visible tabs in Landscape mode so users see active panes."""
+        for i in range(self.tab_bar.count()):
+            pid = str(self.tab_bar.tabData(i) or "")
+            if self._home_active:
+                self.tab_bar.setTabTextColor(i, QColor("#94A3B8"))
+            elif pid == primary_pid:
+                self.tab_bar.setTabTextColor(i, QColor("#F8FAFC"))
+            elif pid in visible_set and not self._is_portrait:
+                self.tab_bar.setTabTextColor(i, QColor("#93C5FD"))
+            else:
+                self.tab_bar.setTabTextColor(i, QColor("#94A3B8"))
+
     def show_dashboard(self) -> None:
         """Switch to the pinned Home (Tổng quan) view and hide embedded Chrome windows."""
         self._set_home_active_visual(True)
-        self.page_stack.setCurrentWidget(self.dashboard_tab)
-        for tab in self._tabs_by_profile.values():
-            tab.set_tab_active(False)
+        self._sync_browser_stage_layout()
 
     def _current_profile_id(self) -> str:
         if self._home_active:
@@ -587,17 +724,17 @@ class MainWindow(QMainWindow):
         return worker
 
     def _make_tab_close_button(self, profile_id: str) -> QWidget:
-        """Create a crisp, vertically centered 18x18 SVG X button with clean right padding."""
+        """Create a crisp, vertically centered 22x22 SVG X button with clean right padding."""
         holder = QWidget()
         holder.setStyleSheet("background-color: transparent;")
         lay = QHBoxLayout(holder)
-        lay.setContentsMargins(4, 0, 2, 0)
+        lay.setContentsMargins(5, 0, 3, 0)
         lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         btn = QPushButton()
-        btn.setIcon(get_icon("close", color="#CBD5E1", size=11))
-        btn.setIconSize(QSize(11, 11))
-        btn.setFixedSize(18, 18)
+        btn.setIcon(get_icon("close", color="#CBD5E1", size=12))
+        btn.setIconSize(QSize(12, 12))
+        btn.setFixedSize(22, 22)
         btn.setProperty("tabClose", "true")
         btn.setToolTip("Đóng profile này")
         btn.clicked.connect(lambda _checked=False, pid=profile_id: self.stop_profile(pid))
@@ -638,6 +775,8 @@ class MainWindow(QMainWindow):
         tip_lines.append(f"Proxy: {prof.proxy.display_summary()}")
         if tab is not None and tab.last_stats_text:
             tip_lines.append(tab.last_stats_text)
+        if not self._is_portrait and profile_id in self._landscape_visible_ids:
+            tip_lines.append("Đang hiển thị song song (chế độ ngang)")
         tip_lines.append("(Chuột phải để F5 / Reload Ext / Check IP / Đổi Proxy)")
         self.tab_bar.setTabToolTip(idx, "\n".join(tip_lines))
 
@@ -671,12 +810,10 @@ class MainWindow(QMainWindow):
 
         for profile_id, tab in list(self._tabs_by_profile.items()):
             tab.update_proxy_stats(self._proxy_manager.get_stats(profile_id))
-            # Sync live web title from native window (zero overhead)
             native_title = tab.get_window_title()
             if native_title:
                 self._update_profile_tab_header(profile_id, native_title)
             elif self._tick_counter % 4 == 0 and self._browser_manager.is_running(profile_id):
-                # Fallback via CDP when running without native embedder
                 self._poll_cdp_page_title(profile_id)
 
     def _poll_cdp_page_title(self, profile_id: str) -> None:
@@ -854,17 +991,8 @@ class MainWindow(QMainWindow):
 
     # --- Browser Lifecycle & Tab Embedding ---
 
-    def start_or_focus_profile(self, profile_id: str) -> None:
-        existing_idx = self._tab_index_for_profile(profile_id)
-        if existing_idx >= 0:
-            self.tab_bar.setCurrentIndex(existing_idx)
-            self._activate_profile_tab(existing_idx)
-            return
-
-        prof = self._find_profile(profile_id)
-        if prof is None:
-            return
-
+    def _register_browser_tab(self, prof: ProfileConfig) -> tuple[EmbeddedBrowserTab, int]:
+        """Add an EmbeddedBrowserTab to browser_stage and tab_bar (reused by live launch & tests)."""
         tab = EmbeddedBrowserTab(
             prof,
             embedder=self._embedder,
@@ -872,9 +1000,12 @@ class MainWindow(QMainWindow):
         )
         tab.embedded_ready.connect(self._calibrate_chrome_top_crop)
         tab.log_message.connect(self.append_log)
+        tab.setVisible(False)
 
         self._tabs_by_profile[prof.id] = tab
-        self.page_stack.addWidget(tab)
+        # Insert before trailing _stage_spacer so spacer always stays on the far right
+        insert_pos = max(0, self.browser_stage_layout.count() - 1)
+        self.browser_stage_layout.insertWidget(insert_pos, tab, 1)
 
         idx = self.tab_bar.addTab(
             get_dot_icon(prof.color_tag), _format_web_tab_title("", prof.name)
@@ -886,6 +1017,20 @@ class MainWindow(QMainWindow):
             self._make_tab_close_button(prof.id),
         )
         self._update_profile_tab_header(prof.id)
+        return tab, idx
+
+    def start_or_focus_profile(self, profile_id: str) -> None:
+        existing_idx = self._tab_index_for_profile(profile_id)
+        if existing_idx >= 0:
+            self.tab_bar.setCurrentIndex(existing_idx)
+            self._activate_profile_tab(existing_idx)
+            return
+
+        prof = self._find_profile(profile_id)
+        if prof is None:
+            return
+
+        _tab, idx = self._register_browser_tab(prof)
         self.tab_bar.setCurrentIndex(idx)
         self._activate_profile_tab(idx)
 
@@ -939,30 +1084,40 @@ class MainWindow(QMainWindow):
 
     def _remove_browser_tab(self, profile_id: str) -> None:
         self._tab_page_titles.pop(profile_id, None)
+        if profile_id in self._mru_order:
+            self._mru_order.remove(profile_id)
+        if profile_id in self._landscape_visible_ids:
+            self._landscape_visible_ids.remove(profile_id)
+
         idx = self._tab_index_for_profile(profile_id)
         if idx >= 0:
             self.tab_bar.removeTab(idx)
         tab = self._tabs_by_profile.pop(profile_id, None)
         if tab is not None:
             tab.cleanup()
-            self.page_stack.removeWidget(tab)
+            self.browser_stage_layout.removeWidget(tab)
             tab.deleteLater()
+
         if self.tab_bar.count() == 0:
             self.show_dashboard()
+        elif not self._home_active:
+            cur_idx = self.tab_bar.currentIndex()
+            if cur_idx >= 0:
+                self._activate_profile_tab(cur_idx)
+            else:
+                self.show_dashboard()
 
     def _activate_profile_tab(self, index: int) -> None:
         if index < 0 or index >= self.tab_bar.count():
             self.show_dashboard()
             return
         pid = str(self.tab_bar.tabData(index) or "")
-        tab = self._tabs_by_profile.get(pid)
-        if tab is None:
+        if pid not in self._tabs_by_profile:
             self.show_dashboard()
             return
         self._set_home_active_visual(False)
-        self.page_stack.setCurrentWidget(tab)
-        for t in self._tabs_by_profile.values():
-            t.set_tab_active(t is tab)
+        self._promote_profile_visibility(pid)
+        self._sync_browser_stage_layout(focus_profile_id=pid)
 
     def _on_profile_tab_clicked(self, index: int) -> None:
         if index >= 0:

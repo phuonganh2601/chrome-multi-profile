@@ -77,11 +77,11 @@ class PipeLaunchedProcess:
 
 
 def launch_chrome_with_cdp_pipe(
-    cmd: list[str], env: dict[str, str] | None = None
+    cmd: list[str], env: dict[str, str] | None = None, *, start_hidden: bool = False
 ) -> PipeLaunchedProcess:
     """Launch Chrome process with fd 3 (CDP in) and fd 4 (CDP out) pipes attached."""
     if sys.platform == "win32":
-        return _launch_windows_pipe(cmd, env=env)
+        return _launch_windows_pipe(cmd, env=env, start_hidden=start_hidden)
     return _launch_posix_pipe(cmd, env=env)
 
 
@@ -154,7 +154,7 @@ def _launch_posix_pipe(
 
 
 def _launch_windows_pipe(
-    cmd: list[str], env: dict[str, str] | None = None
+    cmd: list[str], env: dict[str, str] | None = None, *, start_hidden: bool = False
 ) -> PipeLaunchedProcess:
     """Windows CreateProcessW launcher passing Win32 pipe handles as CRT fd 3 and fd 4."""
     import ctypes
@@ -167,6 +167,8 @@ def _launch_windows_pipe(
     HANDLE_FLAG_INHERIT = 0x00000001
     FOPEN = 0x01
     FPIPE = 0x08
+    STARTF_USESHOWWINDOW = 0x00000001
+    SW_SHOWNOACTIVATE = 4
     INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
     ptr_size = ctypes.sizeof(ctypes.c_void_p)
     ptr_fmt = "<Q" if ptr_size == 8 else "<I"
@@ -252,6 +254,9 @@ def _launch_windows_pipe(
     si.cb = ctypes.sizeof(STARTUPINFOW)
     si.cbReserved2 = len(reserved_bytes)
     si.lpReserved2 = reserved_buf
+    if start_hidden:
+        si.dwFlags = STARTF_USESHOWWINDOW
+        si.wShowWindow = SW_SHOWNOACTIVATE
 
     pi = PROCESS_INFORMATION()
     cmdline = subprocess.list2cmdline(cmd)

@@ -140,6 +140,7 @@ class LinuxX11WindowEmbedder(WindowEmbedder):
         width: int,
         height: int,
         top_crop: int = 0,
+        visible: bool = True,
     ) -> bool:
         if not self.is_available() or not self.is_window_alive(browser_win_id):
             return False
@@ -162,7 +163,8 @@ class LinuxX11WindowEmbedder(WindowEmbedder):
                 height=max(1, int(height) + crop),
                 border_width=0,
             )
-            browser_win.map()
+            if visible:
+                browser_win.map()
             self._display.flush()
             self._display.sync()
             _ = X  # keep import clean

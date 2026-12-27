@@ -64,7 +64,7 @@ def _deep_merge(target: dict[str, Any], updates: dict[str, Any]) -> dict[str, An
 
 
 def apply_chrome_profile_preferences(user_data_dir: Path) -> Path:
-    """Disable Chrome Translate, Spellcheck, and Autocorrect in Default/Preferences."""
+    """Apply lightweight Chrome Preferences (disable translate, spellcheck, password/passkey/autofill prompts)."""
     default_dir = user_data_dir / "Default"
     default_dir.mkdir(parents=True, exist_ok=True)
     prefs_path = default_dir / "Preferences"
@@ -81,12 +81,38 @@ def apply_chrome_profile_preferences(user_data_dir: Path) -> Path:
     overrides: dict[str, Any] = {
         "translate": {"enabled": False},
         "translate_blocked_languages": [],
-        "browser": {"enable_spellchecking": False},
+        "browser": {
+            "enable_spellchecking": False,
+            "has_seen_welcome_page": True,
+        },
         "spellcheck": {
             "dictionaries": [],
             "use_spelling_service": False,
         },
         "autocorrect": {"enabled": False},
+        # Disable password-save popups, auto-signin prompts, and biometric/Hello verification
+        "credentials_enable_service": False,
+        "credentials_enable_autosignin": False,
+        "profile": {
+            "password_manager_enabled": False,
+            "default_content_setting_values": {
+                "notifications": 2,
+            },
+        },
+        "password_manager": {
+            "biometric_authentication_before_filling": False,
+        },
+        "autofill": {
+            "profile_enabled": False,
+            "credit_card_enabled": False,
+        },
+        "signin": {
+            "allowed": False,
+            "allowed_on_next_startup": False,
+        },
+        "sync_promo": {
+            "show_on_first_run_allowed": False,
+        },
     }
     _deep_merge(prefs, overrides)
 
@@ -202,6 +228,20 @@ class BrowserProcessManager:
             ext_path_str = str(ext_info.resolved_path) if ext_info.valid else ""
             target_url = profile.startup_url.strip() or "https://www.google.com"
 
+            disabled_features = ",".join(
+                [
+                    "Translate",
+                    "TranslateUI",
+                    "OptimizationHints",
+                    "MediaRouter",
+                    "DialMediaRouteProvider",
+                    "AutofillServerCommunication",
+                    "WebAuthenticationConditionalUI",
+                    "WebAuthenticationPasskeyUpgrade",
+                    "PasswordGeneration",
+                ]
+            )
+
             cmd: list[str] = [
                 chrome_bin,
                 f"--user-data-dir={user_data_dir}",
@@ -211,16 +251,35 @@ class BrowserProcessManager:
                 "--no-default-browser-check",
                 "--disable-session-crashed-bubble",
                 "--disable-background-networking",
+                "--disable-sync",
+                "--disable-component-update",
+                "--disable-default-apps",
+                "--disable-domain-reliability",
+                "--disable-breakpad",
+                "--disable-crash-reporter",
+                "--disable-client-side-phishing-detection",
+                "--no-pings",
+                "--disable-notifications",
                 "--disable-translate",
-                "--disable-features=Translate,TranslateUI",
+                f"--disable-features={disabled_features}",
+                "--process-per-site",
+                # Keep idle/auto web pages active even when their tab is hidden
+                "--disable-background-timer-throttling",
+                "--disable-renderer-backgrounding",
+                "--disable-backgrounding-occluded-windows",
             ]
 
+            start_hidden = (not headless) and bool(app_config.embed_browsers)
             if headless:
                 cmd.append("--headless=new")
                 cmd.append(target_url)
             else:
                 # App mode renders pure HTML viewport with no address bar or internal Chrome tabs
                 cmd.append(f"--app={target_url}")
+                if start_hidden:
+                    # Keep unattached Chrome off-screen until reparented into its Qt tab
+                    cmd.append("--window-position=-32000,-32000")
+                    cmd.append("--window-size=480,820")
                 if sys.platform.startswith("linux"):
                     cmd.append("--ozone-platform=x11")
                     cmd.append(f"--class={wm_class}")
@@ -258,19 +317,26 @@ class BrowserProcessManager:
         try:
             env = os.environ.copy()
             if use_pipe:
-                pipe_proc = launch_chrome_with_cdp_pipe(cmd, env=env)
+                pipe_proc = launch_chrome_with_cdp_pipe(
+                    cmd, env=env, start_hidden=start_hidden
+                )
                 cdp = CdpClient.from_pipe(pipe_proc.write_stream, pipe_proc.read_stream)
                 state.pipe_proc = pipe_proc
                 state.pid = pipe_proc.pid
                 state.cdp = cdp
             else:
-                ws_popen = subprocess.Popen(
-                    cmd,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    env=env,
-                )
+                popen_kwargs: dict[str, Any] = {
+                    "stdin": subprocess.DEVNULL,
+                    "stdout": subprocess.DEVNULL,
+                    "stderr": subprocess.DEVNULL,
+                    "env": env,
+                }
+                if sys.platform == "win32" and start_hidden:
+                    si = subprocess.STARTUPINFO()
+                    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                    si.wShowWindow = 4  # SW_SHOWNOACTIVATE
+                    popen_kwargs["startupinfo"] = si
+                ws_popen = subprocess.Popen(cmd, **popen_kwargs)
                 cdp = CdpClient.from_websocket_port(cdp_port, timeout=15.0)
                 state.ws_popen = ws_popen
                 state.pid = ws_popen.pid

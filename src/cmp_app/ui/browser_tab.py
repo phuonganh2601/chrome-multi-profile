@@ -224,7 +224,12 @@ class EmbeddedBrowserTab(QWidget):
             initial_crop = int(round(32 * dpr))
 
         ok = self._embedder.embed(
-            self._browser_win_id, container_id, w, h, top_crop=initial_crop
+            self._browser_win_id,
+            container_id,
+            w,
+            h,
+            top_crop=initial_crop,
+            visible=self._is_active_tab,
         )
         if ok:
             self._is_embedded = True
@@ -247,14 +252,15 @@ class EmbeddedBrowserTab(QWidget):
         if self._is_embedded and self._browser_win_id:
             self._embedder.resize(self._browser_win_id, width, height)
 
-    def set_tab_active(self, active: bool) -> None:
+    def set_tab_active(self, active: bool, *, focus: bool = True) -> None:
         self._is_active_tab = active
         if self._is_embedded and self._browser_win_id:
             self._embedder.set_visible(self._browser_win_id, active)
             if active:
                 w, h = self._canvas.physical_size()
                 self._embedder.resize(self._browser_win_id, w, h)
-                self._embedder.focus(self._browser_win_id)
+                if focus:
+                    self._embedder.focus(self._browser_win_id)
 
     def detach(self) -> None:
         self._poll_timer.stop()

@@ -25,11 +25,14 @@ WS_MAXIMIZEBOX = 0x00010000
 WS_SYSMENU = 0x00080000
 WS_BORDER = 0x00800000
 WS_DLGFRAME = 0x00400000
+WS_MINIMIZE = 0x20000000
+WS_MAXIMIZE = 0x01000000
 
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 SWP_FRAMECHANGED = 0x0020
 SWP_SHOWWINDOW = 0x0040
+SWP_HIDEWINDOW = 0x0080
 
 SW_HIDE = 0
 SW_SHOW = 5
@@ -62,13 +65,12 @@ class Win32WindowEmbedder(WindowEmbedder):
             return None
         user32 = self._user32
         target_pids = self._collect_pid_tree(pid)
-        found: list[int] = []
+        visible_found: list[int] = []
+        hidden_found: list[int] = []
 
         WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
         def _enum_cb(hwnd: int, _lparam: int) -> bool:
-            if not user32.IsWindowVisible(hwnd):
-                return True
             win_pid = wintypes.DWORD(0)
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(win_pid))
             if win_pid.value not in target_pids:
@@ -85,12 +87,18 @@ class Win32WindowEmbedder(WindowEmbedder):
                     and (rect.bottom - rect.top) >= 100
                 )
                 if title_len > 0 or has_size:
-                    found.append(int(hwnd))
-                    return False
+                    if user32.IsWindowVisible(hwnd):
+                        visible_found.append(int(hwnd))
+                        return False
+                    style = user32.GetWindowLongW(hwnd, GWL_STYLE)
+                    if (style & WS_CAPTION) and has_size:
+                        hidden_found.append(int(hwnd))
             return True
 
         user32.EnumWindows(WNDENUMPROC(_enum_cb), 0)
-        return found[0] if found else None
+        if visible_found:
+            return visible_found[0]
+        return hidden_found[0] if hidden_found else None
 
     def detect_top_inset(self, browser_win_id: int) -> int:
         """Measure Chrome App-Mode's internal titlebar height in physical pixels."""
@@ -136,6 +144,7 @@ class Win32WindowEmbedder(WindowEmbedder):
         width: int,
         height: int,
         top_crop: int = 0,
+        visible: bool = True,
     ) -> bool:
         if not self.is_available() or not self.is_window_alive(browser_win_id):
             return False
@@ -164,8 +173,13 @@ class Win32WindowEmbedder(WindowEmbedder):
                 | WS_SYSMENU
                 | WS_BORDER
                 | WS_DLGFRAME
+                | WS_MINIMIZE
+                | WS_MAXIMIZE
+                | WS_VISIBLE
             )
-            new_style = (orig_style & ~strip_mask) | WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS
+            new_style = (orig_style & ~strip_mask) | WS_CHILD | WS_CLIPSIBLINGS
+            if visible:
+                new_style |= WS_VISIBLE
             user32.SetWindowLongW(browser_win_id, GWL_STYLE, new_style)
             user32.SetParent(browser_win_id, container_win_id)
 
@@ -173,6 +187,8 @@ class Win32WindowEmbedder(WindowEmbedder):
             crop = max(0, int(detected if detected > 0 else top_crop))
             self._top_crops[browser_win_id] = crop
 
+            pos_flags = SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE
+            pos_flags |= SWP_SHOWWINDOW if visible else SWP_HIDEWINDOW
             user32.SetWindowPos(
                 browser_win_id,
                 0,
@@ -180,8 +196,10 @@ class Win32WindowEmbedder(WindowEmbedder):
                 -crop,
                 max(1, int(width)),
                 max(1, int(height) + crop),
-                SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                pos_flags,
             )
+            if not visible:
+                user32.ShowWindow(browser_win_id, SW_HIDE)
             return True
         except Exception:
             return False

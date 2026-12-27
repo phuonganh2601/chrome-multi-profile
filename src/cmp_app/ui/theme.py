@@ -138,7 +138,10 @@ QPushButton[winCtrl="true"], QPushButton[winCtrl="close"] {
     border: none;
     border-radius: 0px;
     padding: 0px;
-    min-width: 0px;
+    min-width: 46px;
+    max-width: 46px;
+    min-height: 41px;
+    max-height: 41px;
 }
 QPushButton[winCtrl="true"]:hover {
     background-color: #334155;
@@ -165,12 +168,15 @@ QPushButton#PinnedHomeBtn {
     background-color: #1E293B;
     border: 1px solid transparent;
     border-bottom: none;
-    border-top-left-radius: 6px;
-    border-top-right-radius: 6px;
-    margin-top: 2px;
-    margin-right: 2px;
+    border-top-left-radius: 7px;
+    border-top-right-radius: 7px;
+    margin-top: 4px;
+    margin-right: 3px;
     padding: 0px;
-    min-width: 0px;
+    min-width: 42px;
+    max-width: 42px;
+    min-height: 36px;
+    max-height: 36px;
 }
 QPushButton#PinnedHomeBtn:hover {
     background-color: #283548;
@@ -186,12 +192,13 @@ QTabBar::tab {
     color: #94A3B8;
     border: 1px solid transparent;
     border-bottom: none;
-    border-top-left-radius: 6px;
-    border-top-right-radius: 6px;
-    padding: 4px 7px;
-    margin-top: 2px;
-    margin-right: 2px;
-    height: 23px;
+    border-top-left-radius: 7px;
+    border-top-right-radius: 7px;
+    padding: 6px 11px;
+    margin-top: 4px;
+    margin-right: 3px;
+    height: 26px;
+    font-size: 13px;
     font-weight: 500;
 }
 QTabBar::tab:selected {
@@ -211,14 +218,14 @@ QTabBar::tab:hover:!selected {
     color: #E2E8F0;
 }
 QTabBar::scroller {
-    width: 34px;
+    width: 44px;
 }
 QTabBar QToolButton {
     background-color: #1E293B;
     color: #CBD5E1;
     border: 1px solid #334155;
     border-radius: 4px;
-    margin: 2px 1px;
+    margin: 4px 1px;
 }
 QTabBar QToolButton:hover {
     background-color: #334155;

@@ -24,6 +24,7 @@ class WindowEmbedder(ABC):
         width: int,
         height: int,
         top_crop: int = 0,
+        visible: bool = True,
     ) -> bool:
         """Reparent the Chrome window inside the given Qt container widget."""
 
@@ -74,6 +75,7 @@ class NullWindowEmbedder(WindowEmbedder):
         width: int,
         height: int,
         top_crop: int = 0,
+        visible: bool = True,
     ) -> bool:
         return False
 

@@ -66,18 +66,48 @@ def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path) -> None:
         assert sdlg.branch_edit.text() == "main"
         sdlg.close()
 
-        # Verify frameless unified 34px tab bar, default Portrait at (0, 0), and hidden log
+        # Verify frameless 42px TabBar, Windows-11 46x41 controls, Portrait 480px at (0, 0)
         assert bool(win.windowFlags() & Qt.WindowType.FramelessWindowHint)
-        assert win.title_tab_bar.height() <= 36
+        assert win.title_tab_bar.height() == 42
+        assert win.min_btn.width() > win.min_btn.height()
+        assert win.max_btn.width() == 46 and win.close_btn.width() == 46
         assert win.minimumWidth() <= 380
+        assert win.width() == 480
         assert win.pos().x() == 0 and win.pos().y() == 0
         assert win._is_portrait is True
         assert not win.log_drawer.isVisible()
 
+        # Open 4 profile tabs and verify Portrait (1 pane) vs Landscape (up to 3 parallel panes <= 480px)
+        p_ids = [p.id for p in win._config.profiles[:4]]
+        for p in win._config.profiles[:4]:
+            win._register_browser_tab(p)
+        win.tab_bar.setCurrentIndex(0)
+        win._activate_profile_tab(0)
+        assert win.visible_profile_ids() == [p_ids[0]]
+        assert win._tabs_by_profile[p_ids[0]].maximumWidth() > 480  # freely resizable in portrait
+
         win.toggle_orientation()
         assert win._is_portrait is False
+        assert len(win.visible_profile_ids()) == 3
+        for pid in win.visible_profile_ids():
+            assert win._tabs_by_profile[pid].maximumWidth() == 480
+
+        # Clicking the 4th tab replaces the least-recently-used slot, keeping max 3 visible
+        win.tab_bar.setCurrentIndex(3)
+        win._activate_profile_tab(3)
+        vis_after_4th = win.visible_profile_ids()
+        assert len(vis_after_4th) == 3
+        assert p_ids[3] in vis_after_4th
+
+        # Switch back to Portrait -> returns to 480px at (0, 0) with 1 visible pane
         win.toggle_orientation()
         assert win._is_portrait is True
+        assert win.width() == 480
+        assert win.visible_profile_ids() == [p_ids[3]]
+
+        # Clean up test-registered tabs
+        for pid in list(win._tabs_by_profile.keys()):
+            win._remove_browser_tab(pid)
 
         # Verify web-title tab label formatting
         assert _format_web_tab_title("Tôn Thái", "Profile 1") == "Tôn Thái"

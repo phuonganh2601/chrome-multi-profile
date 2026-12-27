@@ -36,6 +36,14 @@ def test_profile_preferences_disable_translate_and_spellcheck(tmp_path: Path) ->
     assert data["spellcheck"]["use_spelling_service"] is False
     assert data["spellcheck"]["dictionaries"] == []
     assert data["autocorrect"]["enabled"] is False
+    assert data["credentials_enable_service"] is False
+    assert data["credentials_enable_autosignin"] is False
+    assert data["profile"]["password_manager_enabled"] is False
+    assert data["profile"]["default_content_setting_values"]["notifications"] == 2
+    assert data["password_manager"]["biometric_authentication_before_filling"] is False
+    assert data["autofill"]["profile_enabled"] is False
+    assert data["autofill"]["credit_card_enabled"] is False
+    assert data["signin"]["allowed"] is False
 
 
 def _find_chrome() -> str | None:
