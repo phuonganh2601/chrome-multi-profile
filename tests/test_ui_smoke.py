@@ -63,6 +63,18 @@ def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path) -> None:
         assert sdlg.branch_edit.text() == "main"
         sdlg.close()
 
+        # Verify default Portrait mode at (0, 0), shrinkable <= 400px, and hidden overlay/log
+        assert win.minimumWidth() <= 400
+        assert win.pos().x() == 0 and win.pos().y() == 0
+        assert win._is_portrait is True
+        assert not win.sidebar.isVisible()
+        assert not win.log_drawer.isVisible()
+
+        win.toggle_orientation()
+        assert win._is_portrait is False
+        win.toggle_orientation()
+        assert win._is_portrait is True
+
         # Verify custom app icon & SVG button icons render cleanly
         from cmp_app.ui.icons import get_app_icon, get_icon
 
@@ -71,6 +83,9 @@ def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path) -> None:
         assert not get_icon("reload_page").isNull()
         assert not get_icon("close").isNull()
         assert not get_icon("copy").isNull()
+        assert not get_icon("more").isNull()
+        assert not get_icon("portrait").isNull()
+        assert not get_icon("landscape").isNull()
     finally:
         win.close()
 

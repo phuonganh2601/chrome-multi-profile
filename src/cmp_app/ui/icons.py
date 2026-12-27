@@ -116,6 +116,19 @@ _SVG_PATHS: dict[str, str] = {
         '<rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>'
         '<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'
     ),
+    "more": (
+        '<circle cx="12" cy="5" r="1.5" fill="{color}"/>'
+        '<circle cx="12" cy="12" r="1.5" fill="{color}"/>'
+        '<circle cx="12" cy="19" r="1.5" fill="{color}"/>'
+    ),
+    "portrait": (
+        '<rect x="6" y="2" width="12" height="20" rx="2"/>'
+        '<line x1="10" y1="18" x2="14" y2="18"/>'
+    ),
+    "landscape": (
+        '<rect x="2" y="5" width="20" height="14" rx="2"/>'
+        '<line x1="18" y1="10" x2="18" y2="14"/>'
+    ),
 }
 
 

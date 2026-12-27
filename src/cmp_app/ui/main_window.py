@@ -1,21 +1,25 @@
-"""Main application window combining Top Toolbar, Profile Sidebar, Tabbed Browsers, and Log Drawer."""
+"""Main window optimized for Portrait (0,0) default with floating overlay Profile Drawer."""
 
 from __future__ import annotations
 
+import copy
+import uuid
 from datetime import datetime
 
-from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer
+from PySide6.QtGui import QAction, QCloseEvent
 from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSplitter,
     QTabWidget,
-    QToolBar,
     QVBoxLayout,
     QWidget,
 )
@@ -41,7 +45,7 @@ from cmp_app.ui.workers import FunctionWorker
 
 
 class MainWindow(QMainWindow):
-    """Primary desktop window for Chrome Multi-Profile Manager."""
+    """Primary desktop window defaulting to Portrait mode at (0, 0) with overlay Profile Drawer."""
 
     def __init__(self, config_store: ConfigStore | None = None) -> None:
         super().__init__()
@@ -49,7 +53,7 @@ class MainWindow(QMainWindow):
         app_icon = get_app_icon()
         if not app_icon.isNull():
             self.setWindowIcon(app_icon)
-        self.resize(1440, 900)
+        self.setMinimumSize(380, 520)
 
         self._config_store = config_store or ConfigStore()
         self._config: AppConfig = self._config_store.load()
@@ -62,9 +66,11 @@ class MainWindow(QMainWindow):
         self._tabs_by_profile: dict[str, EmbeddedBrowserTab] = {}
         self._workers: set[FunctionWorker] = set()
         self._pending_logs: list[str] = []
+        self._is_portrait: bool = True
+        self._log_visible: bool = False
 
-        self._build_toolbar()
-        self._build_central()
+        self._build_ui()
+        self._apply_portrait_geometry()
 
         self._tick_timer = QTimer(self)
         self._tick_timer.setInterval(800)
@@ -72,136 +78,126 @@ class MainWindow(QMainWindow):
         self._tick_timer.start()
 
         self._refresh_all_ui()
-        self.append_log("Ứng dụng Chrome Multi-Profile Manager đã sẵn sàng.")
+        self.append_log("Ứng dụng Chrome Multi-Profile Manager đã sẵn sàng (chế độ dọc tại 0,0).")
 
-    def _make_tb_btn(
-        self,
-        text: str,
-        icon_name: str,
-        *,
-        variant: str = "",
-        checkable: bool = False,
-        fixed_width: int = 0,
-    ) -> QPushButton:
-        btn = QPushButton(text)
-        btn.setIcon(get_icon(icon_name, size=15))
-        btn.setIconSize(QSize(15, 15))
-        btn.setFixedHeight(32)
-        if fixed_width > 0:
-            btn.setFixedWidth(fixed_width)
-        if variant:
-            btn.setProperty("variant", variant)
-        if checkable:
-            btn.setCheckable(True)
-        return btn
+    def _apply_portrait_geometry(self) -> None:
+        """Default startup layout: compact vertical portrait window pinned at top-left (0, 0)."""
+        self._is_portrait = True
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            target_w = min(540, max(380, avail.width()))
+            target_h = max(620, avail.height())
+            self.resize(target_w, target_h)
+            self.move(0, 0)
+        else:
+            self.resize(540, 920)
+            self.move(0, 0)
+        self._update_layout_button()
 
-    def _build_toolbar(self) -> None:
-        tb = QToolBar("Thanh công cụ chính")
-        tb.setMovable(False)
-        self.addToolBar(tb)
+    def _apply_landscape_geometry(self) -> None:
+        """Switch to comfortable horizontal landscape window size."""
+        self._is_portrait = False
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            target_w = min(1320, avail.width())
+            target_h = min(860, avail.height())
+            self.resize(target_w, target_h)
+        else:
+            self.resize(1320, 860)
+        self._update_layout_button()
 
-        self.ext_pill = QLabel("Extension: Chưa sẵn sàng")
-        self.ext_pill.setProperty("role", "pill_warn")
-        self.ext_pill.setFixedHeight(32)
-        tb.addWidget(self.ext_pill)
+    def toggle_orientation(self) -> None:
+        if self._is_portrait:
+            self._apply_landscape_geometry()
+        else:
+            self._apply_portrait_geometry()
 
-        tb.addSeparator()
+    def _update_layout_button(self) -> None:
+        if self._is_portrait:
+            self.layout_btn.setIcon(get_icon("landscape", size=15))
+            self.layout_btn.setToolTip("Chuyển sang chế độ Ngang (Landscape)")
+        else:
+            self.layout_btn.setIcon(get_icon("portrait", size=15))
+            self.layout_btn.setToolTip("Chuyển về chế độ Dọc (Portrait tại góc 0,0)")
 
-        self.pull_reload_btn = self._make_tb_btn(
-            "Pull GitHub && Reload All", "git_pull", variant="primary", fixed_width=192
+    def _build_ui(self) -> None:
+        central = QWidget()
+        self.setCentralWidget(central)
+        main_layout = QVBoxLayout(central)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(0)
+
+        # --- Minimal Top Bar (fits smoothly down to 380px width) ---
+        self.top_bar = QFrame()
+        self.top_bar.setStyleSheet(
+            "QFrame { background-color: #1E293B; border-bottom: 1px solid #334155; }"
         )
+        self.top_bar.setFixedHeight(44)
+        tb_layout = QHBoxLayout(self.top_bar)
+        tb_layout.setContentsMargins(8, 6, 8, 6)
+        tb_layout.setSpacing(6)
+
+        self.profiles_btn = QPushButton("Profiles (0/10)")
+        self.profiles_btn.setIcon(get_icon("sidebar", size=15))
+        self.profiles_btn.setIconSize(QSize(15, 15))
+        self.profiles_btn.setFixedHeight(32)
+        self.profiles_btn.setToolTip("Mở ngăn kéo quản lý Profile (hiển thị đè lên web)")
+        self.profiles_btn.clicked.connect(self.toggle_profile_drawer)
+        tb_layout.addWidget(self.profiles_btn)
+
+        self.pull_reload_btn = QPushButton("Pull && Reload")
+        self.pull_reload_btn.setIcon(get_icon("git_pull", size=15))
+        self.pull_reload_btn.setIconSize(QSize(15, 15))
+        self.pull_reload_btn.setFixedHeight(32)
+        self.pull_reload_btn.setProperty("variant", "primary")
         self.pull_reload_btn.setToolTip(
             "Pull phiên bản mới nhất từ Private GitHub và reload extension trên toàn bộ profile đang chạy"
         )
         self.pull_reload_btn.clicked.connect(self.pull_github_and_reload_all)
-        tb.addWidget(self.pull_reload_btn)
+        tb_layout.addWidget(self.pull_reload_btn)
 
-        self.reload_all_btn = self._make_tb_btn(
-            "Reload All Ext", "refresh", fixed_width=142
-        )
-        self.reload_all_btn.setToolTip("Reload thư mục extension chung cho tất cả profile đang chạy")
-        self.reload_all_btn.clicked.connect(self.reload_all_extensions)
-        tb.addWidget(self.reload_all_btn)
+        tb_layout.addStretch()
 
-        tb.addSeparator()
+        self.layout_btn = QPushButton()
+        self.layout_btn.setIcon(get_icon("landscape", size=15))
+        self.layout_btn.setIconSize(QSize(15, 15))
+        self.layout_btn.setProperty("iconOnly", "true")
+        self.layout_btn.setFixedSize(32, 32)
+        self.layout_btn.clicked.connect(self.toggle_orientation)
+        tb_layout.addWidget(self.layout_btn)
 
-        self.start_all_btn = self._make_tb_btn(
-            "Mở tất cả", "play", variant="success", fixed_width=114
-        )
-        self.start_all_btn.clicked.connect(self.start_all_profiles)
-        tb.addWidget(self.start_all_btn)
+        self.menu_btn = QPushButton()
+        self.menu_btn.setIcon(get_icon("more", size=15))
+        self.menu_btn.setIconSize(QSize(15, 15))
+        self.menu_btn.setProperty("iconOnly", "true")
+        self.menu_btn.setFixedSize(32, 32)
+        self.menu_btn.setToolTip("Thêm chức năng (Reload All, Mở/Đóng tất cả, Log, Cài đặt)")
+        self.menu_btn.clicked.connect(self._open_main_menu)
+        tb_layout.addWidget(self.menu_btn)
 
-        self.stop_all_btn = self._make_tb_btn(
-            "Đóng tất cả", "stop", variant="danger", fixed_width=114
-        )
-        self.stop_all_btn.clicked.connect(self.stop_all_profiles)
-        tb.addWidget(self.stop_all_btn)
+        main_layout.addWidget(self.top_bar)
 
-        spacer = QWidget()
-        spacer.setSizePolicy(
-            spacer.sizePolicy().Policy.Expanding, spacer.sizePolicy().Policy.Preferred
-        )
-        tb.addWidget(spacer)
-
-        self.toggle_sidebar_btn = self._make_tb_btn(
-            "Profiles", "sidebar", checkable=True, fixed_width=94
-        )
-        self.toggle_sidebar_btn.setChecked(True)
-        self.toggle_sidebar_btn.toggled.connect(self._toggle_sidebar)
-        tb.addWidget(self.toggle_sidebar_btn)
-
-        self.toggle_log_btn = self._make_tb_btn(
-            "Log", "terminal", checkable=True, fixed_width=94
-        )
-        self.toggle_log_btn.setChecked(True)
-        self.toggle_log_btn.toggled.connect(self._toggle_log_drawer)
-        tb.addWidget(self.toggle_log_btn)
-
-        self.settings_btn = self._make_tb_btn("Cài đặt", "settings", fixed_width=94)
-        self.settings_btn.clicked.connect(self.open_settings_dialog)
-        tb.addWidget(self.settings_btn)
-
-    def _build_central(self) -> None:
-        central = QWidget()
-        self.setCentralWidget(central)
-        main_layout = QVBoxLayout(central)
-        main_layout.setContentsMargins(6, 6, 6, 6)
-        main_layout.setSpacing(6)
+        # --- Full-width Workspace + Collapsible Log (hidden by default) ---
+        body = QWidget()
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(4, 4, 4, 4)
+        body_layout.setSpacing(4)
 
         self.vertical_splitter = QSplitter(Qt.Orientation.Vertical)
-        self.horizontal_splitter = QSplitter(Qt.Orientation.Horizontal)
-
-        self.sidebar = ProfileSidebar()
-        self.sidebar.add_profile_clicked.connect(self.open_add_profile_dialog)
-        self.sidebar.start_or_focus_profile.connect(self.start_or_focus_profile)
-        self.sidebar.stop_profile.connect(self.stop_profile)
-        self.sidebar.reload_profile_extension.connect(self.reload_single_extension)
-        self.sidebar.duplicate_profile.connect(self.duplicate_profile)
-        self.sidebar.edit_profile.connect(self.open_edit_profile_dialog)
-        self.sidebar.delete_profile.connect(self.delete_profile)
 
         self.tab_widget = QTabWidget()
         self.tab_widget.setTabsClosable(False)
         self.tab_widget.setMovable(True)
+        self.tab_widget.setUsesScrollButtons(True)
         self.tab_widget.setIconSize(QSize(14, 14))
         self.tab_widget.currentChanged.connect(self._on_active_tab_changed)
 
         self.dashboard_tab = DashboardTab(embedder_available=self._embedder.is_available())
-        self.dashboard_tab.pull_and_reload_clicked.connect(self.pull_github_and_reload_all)
-        self.dashboard_tab.reload_all_clicked.connect(self.reload_all_extensions)
-        self.dashboard_tab.start_all_clicked.connect(self.start_all_profiles)
-        self.dashboard_tab.stop_all_clicked.connect(self.stop_all_profiles)
-        self.dashboard_tab.open_settings_clicked.connect(self.open_settings_dialog)
-        self.dashboard_tab.add_profile_clicked.connect(self.open_add_profile_dialog)
-
         self.tab_widget.addTab(self.dashboard_tab, get_icon("home", size=14), "Tổng quan")
 
-        self.horizontal_splitter.addWidget(self.sidebar)
-        self.horizontal_splitter.addWidget(self.tab_widget)
-        self.horizontal_splitter.setStretchFactor(0, 0)
-        self.horizontal_splitter.setStretchFactor(1, 1)
-        self.horizontal_splitter.setSizes([296, 1124])
-
+        # Bottom collapsible Activity Log drawer (HIDDEN by default to maximize portrait height)
         self.log_drawer = QWidget()
         log_layout = QVBoxLayout(self.log_drawer)
         log_layout.setContentsMargins(2, 2, 2, 2)
@@ -213,9 +209,18 @@ class MainWindow(QMainWindow):
         clear_log_btn = QPushButton("Xóa log")
         clear_log_btn.setProperty("variant", "ghost")
         clear_log_btn.setFixedHeight(24)
+        hide_log_btn = QPushButton()
+        hide_log_btn.setIcon(get_icon("close", color="#94A3B8", size=12))
+        hide_log_btn.setIconSize(QSize(12, 12))
+        hide_log_btn.setProperty("iconOnly", "true")
+        hide_log_btn.setProperty("variant", "ghost")
+        hide_log_btn.setFixedSize(24, 24)
+        hide_log_btn.setToolTip("Ẩn Nhật ký")
+        hide_log_btn.clicked.connect(lambda: self._set_log_visible(False))
         log_header.addWidget(log_title)
         log_header.addStretch()
         log_header.addWidget(clear_log_btn)
+        log_header.addWidget(hide_log_btn)
         log_layout.addLayout(log_header)
 
         self.log_view = QPlainTextEdit()
@@ -226,14 +231,84 @@ class MainWindow(QMainWindow):
         )
         clear_log_btn.clicked.connect(self.log_view.clear)
         log_layout.addWidget(self.log_view)
+        self.log_drawer.setVisible(False)
 
-        self.vertical_splitter.addWidget(self.horizontal_splitter)
+        self.vertical_splitter.addWidget(self.tab_widget)
         self.vertical_splitter.addWidget(self.log_drawer)
         self.vertical_splitter.setStretchFactor(0, 1)
         self.vertical_splitter.setStretchFactor(1, 0)
-        self.vertical_splitter.setSizes([720, 150])
+        self.vertical_splitter.setSizes([760, 150])
 
-        main_layout.addWidget(self.vertical_splitter)
+        body_layout.addWidget(self.vertical_splitter)
+        main_layout.addWidget(body, 1)
+
+        # --- Floating Overlay Profile Drawer (hidden by default, overlays web view) ---
+        self.sidebar = ProfileSidebar(parent=self)
+        self.sidebar.add_profile_clicked.connect(self.open_add_profile_dialog)
+        self.sidebar.start_or_focus_profile.connect(self._on_drawer_start_or_focus)
+        self.sidebar.stop_profile.connect(self.stop_profile)
+        self.sidebar.reload_profile_extension.connect(self.reload_single_extension)
+        self.sidebar.duplicate_profile.connect(self.duplicate_profile)
+        self.sidebar.edit_profile.connect(self.open_edit_profile_dialog)
+        self.sidebar.delete_profile.connect(self.delete_profile)
+
+    # --- Floating Overlay Drawer & Main Menu ---
+
+    def toggle_profile_drawer(self) -> None:
+        if self.sidebar.isVisible():
+            self.sidebar.hide()
+            return
+        self._show_profile_drawer()
+
+    def _show_profile_drawer(self) -> None:
+        anchor = self.top_bar.mapToGlobal(QPoint(6, self.top_bar.height() + 4))
+        drawer_w = min(330, max(290, self.width() - 16))
+        drawer_h = max(300, self.height() - self.top_bar.height() - 14)
+        self.sidebar.show_anchored(anchor, drawer_w, drawer_h)
+
+    def _on_drawer_start_or_focus(self, profile_id: str) -> None:
+        self.sidebar.hide()
+        self.start_or_focus_profile(profile_id)
+
+    def _open_main_menu(self) -> None:
+        menu = QMenu(self)
+
+        act_reload_all = QAction(
+            get_icon("refresh", size=14), "Reload All Extensions (không pull)", menu
+        )
+        act_reload_all.triggered.connect(self.reload_all_extensions)
+        menu.addAction(act_reload_all)
+
+        act_start_all = QAction(get_icon("play", size=14), "Mở tất cả Profile", menu)
+        act_start_all.triggered.connect(self.start_all_profiles)
+        menu.addAction(act_start_all)
+
+        act_stop_all = QAction(get_icon("stop", size=14), "Đóng tất cả Profile", menu)
+        act_stop_all.triggered.connect(self.stop_all_profiles)
+        menu.addAction(act_stop_all)
+
+        menu.addSeparator()
+
+        act_log = QAction(get_icon("terminal", size=14), "Hiện Nhật ký (Log)", menu)
+        act_log.setCheckable(True)
+        act_log.setChecked(self._log_visible)
+        act_log.toggled.connect(self._set_log_visible)
+        menu.addAction(act_log)
+
+        act_settings = QAction(
+            get_icon("settings", size=14), "Cài đặt (Chrome && Private GitHub)...", menu
+        )
+        act_settings.triggered.connect(self.open_settings_dialog)
+        menu.addAction(act_settings)
+
+        pos = self.menu_btn.mapToGlobal(
+            QPoint(self.menu_btn.width() - menu.sizeHint().width(), self.menu_btn.height() + 2)
+        )
+        menu.exec(pos)
+
+    def _set_log_visible(self, visible: bool) -> None:
+        self._log_visible = bool(visible)
+        self.log_drawer.setVisible(self._log_visible)
 
     # --- Logging & Worker helpers ---
 
@@ -262,12 +337,6 @@ class MainWindow(QMainWindow):
         worker.finished.connect(_cleanup)
         worker.start()
         return worker
-
-    def _toggle_sidebar(self, visible: bool) -> None:
-        self.sidebar.setVisible(visible)
-
-    def _toggle_log_drawer(self, visible: bool) -> None:
-        self.log_drawer.setVisible(visible)
 
     def _make_tab_close_button(self, profile_id: str) -> QWidget:
         """Create a crisp, vertically centered 20x20 SVG X button with clean right padding."""
@@ -301,18 +370,10 @@ class MainWindow(QMainWindow):
         }
         self.sidebar.refresh(self._config.profiles, statuses)
 
-        ext_info = GitHubExtensionSync.inspect_extension(self._config.extension)
-        if ext_info.valid:
-            sha = f" ({ext_info.git_commit})" if ext_info.git_commit else ""
-            self.ext_pill.setText(f"Extension: {ext_info.name} v{ext_info.version}{sha}")
-            self.ext_pill.setProperty("role", "pill_ok")
-        else:
-            self.ext_pill.setText("Extension: Chưa sẵn sàng")
-            self.ext_pill.setProperty("role", "pill_warn")
-        self.ext_pill.style().unpolish(self.ext_pill)
-        self.ext_pill.style().polish(self.ext_pill)
-
         running_count = len(self._browser_manager.list_running_ids())
+        self.profiles_btn.setText(f"Profiles ({len(self._config.profiles)}/{MAX_PROFILES})")
+
+        ext_info = GitHubExtensionSync.inspect_extension(self._config.extension)
         self.dashboard_tab.update_summary(self._config, running_count, ext_info)
 
     def _on_tick(self) -> None:
@@ -338,6 +399,8 @@ class MainWindow(QMainWindow):
     # --- Profile CRUD ---
 
     def open_add_profile_dialog(self) -> None:
+        was_open = self.sidebar.isVisible()
+        self.sidebar.hide()
         if len(self._config.profiles) >= MAX_PROFILES:
             QMessageBox.information(
                 self,
@@ -360,7 +423,9 @@ class MainWindow(QMainWindow):
                     f"Đã thêm profile '{created.name}' (Proxy: {created.proxy.display_summary()})."
                 )
                 self._refresh_all_ui()
-                self.sidebar.scroll_to_bottom()
+                if was_open:
+                    self._show_profile_drawer()
+                    self.sidebar.scroll_to_bottom()
             except MaxProfilesReachedError as exc:
                 QMessageBox.warning(self, "Giới hạn Profile", str(exc))
             except Exception as exc:
@@ -371,6 +436,8 @@ class MainWindow(QMainWindow):
 
     def duplicate_profile(self, profile_id: str) -> None:
         """Clone an existing profile (new unique ID + copied URL/Proxy/Flags) and open editor."""
+        was_open = self.sidebar.isVisible()
+        self.sidebar.hide()
         if len(self._config.profiles) >= MAX_PROFILES:
             QMessageBox.information(
                 self,
@@ -381,9 +448,6 @@ class MainWindow(QMainWindow):
         orig = self._find_profile(profile_id)
         if orig is None:
             return
-
-        import copy
-        import uuid
 
         next_color = PROFILE_COLORS[len(self._config.profiles) % len(PROFILE_COLORS)]
         cloned = copy.deepcopy(orig)
@@ -405,7 +469,9 @@ class MainWindow(QMainWindow):
                     f"(Proxy: {created.proxy.display_summary()})."
                 )
                 self._refresh_all_ui()
-                self.sidebar.scroll_to_bottom()
+                if was_open:
+                    self._show_profile_drawer()
+                    self.sidebar.scroll_to_bottom()
             except MaxProfilesReachedError as exc:
                 QMessageBox.warning(self, "Giới hạn Profile", str(exc))
             except Exception as exc:
@@ -415,6 +481,8 @@ class MainWindow(QMainWindow):
                 )
 
     def open_edit_profile_dialog(self, profile_id: str) -> None:
+        was_open = self.sidebar.isVisible()
+        self.sidebar.hide()
         prof = self._find_profile(profile_id)
         if prof is None:
             return
@@ -435,11 +503,15 @@ class MainWindow(QMainWindow):
                     f"Đã cập nhật profile '{updated.name}' (Proxy: {updated.proxy.display_summary()})."
                 )
                 self._refresh_all_ui()
+                if was_open:
+                    self._show_profile_drawer()
             except Exception as exc:
                 self.append_log(f"[Lỗi] Không thể cập nhật profile: {exc}")
                 QMessageBox.critical(self, "Lỗi cập nhật Profile", str(exc))
 
     def delete_profile(self, profile_id: str) -> None:
+        was_open = self.sidebar.isVisible()
+        self.sidebar.hide()
         prof = self._find_profile(profile_id)
         if prof is None:
             return
@@ -458,6 +530,8 @@ class MainWindow(QMainWindow):
                 self._config_store.delete_profile(self._config, profile_id)
                 self.append_log(f"Đã xóa profile '{prof.name}'.")
                 self._refresh_all_ui()
+                if was_open:
+                    self._show_profile_drawer()
             except Exception as exc:
                 self.append_log(f"[Lỗi] Không thể xóa profile: {exc}")
                 QMessageBox.critical(self, "Lỗi xóa Profile", str(exc))
@@ -465,6 +539,7 @@ class MainWindow(QMainWindow):
     # --- Settings ---
 
     def open_settings_dialog(self) -> None:
+        self.sidebar.hide()
         dlg = SettingsDialog(self._config, self._config_store.data_dir, parent=self)
         if dlg.exec():
             try:
@@ -483,8 +558,7 @@ class MainWindow(QMainWindow):
     # --- Browser Lifecycle & Tab Embedding ---
 
     def _tab_title_for(self, profile: ProfileConfig) -> str:
-        tag = profile.proxy.proxy_type.label if profile.proxy.is_active() else "Direct"
-        return f"{profile.name} ({tag})"
+        return profile.name
 
     def start_or_focus_profile(self, profile_id: str) -> None:
         if profile_id in self._tabs_by_profile:
@@ -541,6 +615,7 @@ class MainWindow(QMainWindow):
         self._refresh_all_ui()
 
     def start_all_profiles(self) -> None:
+        self.sidebar.hide()
         for prof in self._config.profiles:
             if not self._browser_manager.is_running(prof.id) and prof.id not in self._tabs_by_profile:
                 self.start_or_focus_profile(prof.id)
@@ -557,6 +632,7 @@ class MainWindow(QMainWindow):
         self._run_worker(self._browser_manager.stop_profile, on_ok=_done, profile_id=profile_id)
 
     def stop_all_profiles(self) -> None:
+        self.sidebar.hide()
         for pid in list(self._tabs_by_profile.keys()):
             self._remove_browser_tab(pid)
 
@@ -574,11 +650,6 @@ class MainWindow(QMainWindow):
             if idx >= 0:
                 self.tab_widget.removeTab(idx)
             tab.deleteLater()
-
-    def _on_tab_close_requested(self, index: int) -> None:
-        widget = self.tab_widget.widget(index)
-        if isinstance(widget, EmbeddedBrowserTab):
-            self.stop_profile(widget.profile_id)
 
     def _on_active_tab_changed(self, index: int) -> None:
         active_widget = self.tab_widget.widget(index)
@@ -617,11 +688,9 @@ class MainWindow(QMainWindow):
         if not running:
             self.append_log("Không có profile nào đang chạy để reload extension.")
             return
-        self.reload_all_btn.setEnabled(False)
         self.append_log(f"Đang reload extension cho {len(running)} profile đang chạy...")
 
         def _done(results: dict[str, tuple[bool, str]]) -> None:
-            self.reload_all_btn.setEnabled(True)
             ok_cnt = sum(1 for ok, _ in results.values() if ok)
             self.append_log(
                 f"Hoàn tất reload extension: {ok_cnt}/{len(results)} profile thành công."
@@ -629,7 +698,6 @@ class MainWindow(QMainWindow):
             self._refresh_all_ui()
 
         def _err(err: str) -> None:
-            self.reload_all_btn.setEnabled(True)
             self.append_log(f"[Lỗi] Reload All thất bại: {err}")
 
         self._run_worker(
@@ -650,7 +718,6 @@ class MainWindow(QMainWindow):
             return
 
         self.pull_reload_btn.setEnabled(False)
-        self.reload_all_btn.setEnabled(False)
         self.append_log("Đang pull phiên bản extension mới nhất từ GitHub...")
 
         def _task() -> tuple[SyncResult, dict[str, tuple[bool, str]]]:
@@ -662,7 +729,6 @@ class MainWindow(QMainWindow):
 
         def _done(payload: tuple[SyncResult, dict[str, tuple[bool, str]]]) -> None:
             self.pull_reload_btn.setEnabled(True)
-            self.reload_all_btn.setEnabled(True)
             sync_res, reload_res = payload
             for line in sync_res.logs:
                 self.append_log(f"  [git] {line}")
@@ -684,7 +750,6 @@ class MainWindow(QMainWindow):
 
         def _err(err: str) -> None:
             self.pull_reload_btn.setEnabled(True)
-            self.reload_all_btn.setEnabled(True)
             self.append_log(f"[Lỗi] Pull & Reload thất bại: {err}")
 
         self._run_worker(_task, on_ok=_done, on_err=_err)
@@ -713,6 +778,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self._tick_timer.stop()
+        self.sidebar.hide()
         for pid in list(self._tabs_by_profile.keys()):
             self._remove_browser_tab(pid)
         self._browser_manager.stop_all()

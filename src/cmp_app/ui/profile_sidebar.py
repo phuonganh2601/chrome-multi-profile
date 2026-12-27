@@ -1,8 +1,9 @@
-"""Left sidebar managing up to 10 Chrome profiles with per-profile status, duplicate, and SVG actions."""
+"""Floating overlay Profile Sidebar drawer that opens on top of embedded Chrome windows."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QHideEvent
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -34,7 +35,7 @@ _STATUS_TEXT = {
 
 
 class ProfileCardWidget(QFrame):
-    """Compact interactive card for a single Chrome profile."""
+    """Compact interactive card for a single Chrome profile inside the overlay drawer."""
 
     start_or_focus_clicked = Signal(str)
     stop_clicked = Signal(str)
@@ -76,7 +77,6 @@ class ProfileCardWidget(QFrame):
         layout.setContentsMargins(10, 8, 10, 8)
         layout.setSpacing(6)
 
-        # Header row: status dot + name + color tag
         top = QHBoxLayout()
         top.setSpacing(6)
         dot = QLabel("●")
@@ -96,13 +96,11 @@ class ProfileCardWidget(QFrame):
         top.addWidget(color_chip)
         layout.addLayout(top)
 
-        # Proxy info row
         proxy_lbl = QLabel(self.profile.proxy.display_summary())
         proxy_lbl.setProperty("role", "muted")
         proxy_lbl.setWordWrap(True)
         layout.addWidget(proxy_lbl)
 
-        # Action buttons row (all exactly 32px high)
         btns = QHBoxLayout()
         btns.setSpacing(5)
 
@@ -156,8 +154,12 @@ class ProfileCardWidget(QFrame):
         layout.addLayout(btns)
 
 
-class ProfileSidebar(QWidget):
-    """Left panel listing all configured profiles (max 10)."""
+class ProfileSidebar(QFrame):
+    """Floating overlay drawer displaying up to 10 profiles on top of the web view.
+
+    Uses Qt.WindowType.Popup so it renders cleanly ABOVE native embedded Chrome HWNDs/X11 windows
+    without pushing or shrinking the browser viewport, and auto-hides when clicking outside.
+    """
 
     add_profile_clicked = Signal()
     start_or_focus_profile = Signal(str)
@@ -166,19 +168,24 @@ class ProfileSidebar(QWidget):
     duplicate_profile = Signal(str)
     edit_profile = Signal(str)
     delete_profile = Signal(str)
+    drawer_closed = Signal()
 
     def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self.setMinimumWidth(286)
-        self.setMaximumWidth(360)
+        super().__init__(
+            parent,
+            Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint,
+        )
+        self.setProperty("role", "drawer")
+        self.setMinimumWidth(290)
         self._build_ui()
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(8, 8, 8, 8)
+        root.setContentsMargins(10, 10, 10, 10)
         root.setSpacing(8)
 
         header = QHBoxLayout()
+        header.setSpacing(6)
         self.count_label = QLabel(f"Profiles (0 / {MAX_PROFILES})")
         self.count_label.setStyleSheet("font-weight: 700; font-size: 14px; color: #F8FAFC;")
         header.addWidget(self.count_label, 1)
@@ -190,6 +197,16 @@ class ProfileSidebar(QWidget):
         self.add_btn.setProperty("variant", "primary")
         self.add_btn.clicked.connect(lambda _checked=False: self.add_profile_clicked.emit())
         header.addWidget(self.add_btn)
+
+        close_btn = QPushButton()
+        close_btn.setIcon(get_icon("close", color="#CBD5E1", size=14))
+        close_btn.setIconSize(QSize(14, 14))
+        close_btn.setProperty("iconOnly", "true")
+        close_btn.setProperty("variant", "ghost")
+        close_btn.setFixedSize(30, 30)
+        close_btn.setToolTip("Ẩn danh sách Profile (Esc)")
+        close_btn.clicked.connect(self.hide)
+        header.addWidget(close_btn)
         root.addLayout(header)
 
         self._scroll_area = QScrollArea()
@@ -204,6 +221,17 @@ class ProfileSidebar(QWidget):
 
         self._scroll_area.setWidget(self._list_container)
         root.addWidget(self._scroll_area, 1)
+
+    def show_anchored(self, top_left_global: QPoint, width: int, height: int) -> None:
+        """Open the floating overlay drawer anchored cleanly over the left side of the window."""
+        self.setFixedSize(max(290, width), max(280, height))
+        self.move(top_left_global)
+        self.show()
+        self.raise_()
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        super().hideEvent(event)
+        self.drawer_closed.emit()
 
     def scroll_to_bottom(self) -> None:
         """Ensure newly added or duplicated profile cards are scrolled into view."""
@@ -225,7 +253,6 @@ class ProfileSidebar(QWidget):
         else:
             self.add_btn.setToolTip("Thêm Chrome Profile mới")
 
-        # Detach old cards immediately so QScrollArea recalculates cleanly on Windows
         while self._list_layout.count() > 1:
             item = self._list_layout.takeAt(0)
             widget = item.widget()

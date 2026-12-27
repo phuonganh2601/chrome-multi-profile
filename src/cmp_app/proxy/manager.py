@@ -177,14 +177,18 @@ class ProxyBridgeManager:
         return ProxyTestResult(ok=False, error=last_err or "Không thể kiểm tra proxy.")
 
     def shutdown(self) -> None:
-        if not self._loop.is_running():
-            return
-        try:
-            self._run_coro(self._shutdown_async(), timeout=5.0)
-        except Exception:
-            pass
-        self._loop.call_soon_threadsafe(self._loop.stop)
-        self._thread.join(timeout=3.0)
+        if self._loop.is_running():
+            try:
+                self._run_coro(self._shutdown_async(), timeout=5.0)
+            except Exception:
+                pass
+            self._loop.call_soon_threadsafe(self._loop.stop)
+            self._thread.join(timeout=3.0)
+        if not self._loop.is_closed():
+            try:
+                self._loop.close()
+            except Exception:
+                pass
 
     async def _shutdown_async(self) -> None:
         for bridge in list(self._bridges.values()):

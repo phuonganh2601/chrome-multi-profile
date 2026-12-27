@@ -152,6 +152,25 @@ QTabBar::tab:hover:!selected {
     background-color: #283548;
     color: #E2E8F0;
 }
+QTabBar::scroller {
+    width: 36px;
+}
+QTabBar QToolButton {
+    background-color: #1E293B;
+    color: #CBD5E1;
+    border: 1px solid #334155;
+    border-radius: 4px;
+    margin: 2px 1px;
+}
+QTabBar QToolButton:hover {
+    background-color: #334155;
+    color: #F8FAFC;
+}
+QTabBar QToolButton:disabled {
+    background-color: #0F172A;
+    color: #475569;
+    border-color: #1E293B;
+}
 
 QGroupBox {
     border: 1px solid #334155;
@@ -256,5 +275,32 @@ QLabel[role="pill_warn"] {
     padding: 3px 10px;
     font-size: 12px;
     font-weight: 600;
+}
+
+QMenu {
+    background-color: #1E293B;
+    color: #F1F5F9;
+    border: 1px solid #475569;
+    border-radius: 8px;
+    padding: 4px;
+}
+QMenu::item {
+    padding: 7px 14px;
+    border-radius: 5px;
+}
+QMenu::item:selected {
+    background-color: #2563EB;
+    color: #FFFFFF;
+}
+QMenu::separator {
+    height: 1px;
+    background-color: #334155;
+    margin: 4px 8px;
+}
+
+QFrame[role="drawer"] {
+    background-color: #0F172A;
+    border: 1px solid #3B82F6;
+    border-radius: 10px;
 }
 """
