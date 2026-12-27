@@ -8,10 +8,34 @@ from pathlib import Path
 
 import pytest
 
-from cmp_app.browser.process_manager import BrowserProcessManager, ProfileStatus
+from cmp_app.browser.process_manager import (
+    BrowserProcessManager,
+    ProfileStatus,
+    apply_chrome_profile_preferences,
+)
 from cmp_app.models import AppConfig, ExtensionConfig, ExtensionLoadMode, ProfileConfig
 from cmp_app.proxy.manager import ProxyBridgeManager
 from cmp_app.storage.config_store import ConfigStore
+
+
+def test_profile_preferences_disable_translate_and_spellcheck(tmp_path: Path) -> None:
+    user_data = tmp_path / "profile_1"
+    default_dir = user_data / "Default"
+    default_dir.mkdir(parents=True)
+    # Preserve unrelated existing preference keys
+    (default_dir / "Preferences").write_text(
+        json.dumps({"profile": {"name": "Existing"}, "translate": {"enabled": True}}),
+        encoding="utf-8",
+    )
+
+    prefs_file = apply_chrome_profile_preferences(user_data)
+    data = json.loads(prefs_file.read_text(encoding="utf-8"))
+    assert data["profile"]["name"] == "Existing"
+    assert data["translate"]["enabled"] is False
+    assert data["browser"]["enable_spellchecking"] is False
+    assert data["spellcheck"]["use_spelling_service"] is False
+    assert data["spellcheck"]["dictionaries"] == []
+    assert data["autocorrect"]["enabled"] is False
 
 
 def _find_chrome() -> str | None:

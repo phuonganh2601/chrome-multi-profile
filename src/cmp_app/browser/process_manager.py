@@ -1,18 +1,20 @@
-"""Lifecycle manager for up to 10 Chrome profiles with CDP extension loading & hot-reloading."""
+"""Lifecycle manager for up to 10 Chrome App-Mode profiles with CDP extension loading & hot-reloading."""
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from cmp_app.browser.cdp_client import CdpClient, CdpError
 from cmp_app.browser.cdp_pipe import PipeLaunchedProcess, launch_chrome_with_cdp_pipe
@@ -50,6 +52,57 @@ def _find_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
+
+
+def _deep_merge(target: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
+    for key, val in updates.items():
+        if isinstance(val, dict) and isinstance(target.get(key), dict):
+            _deep_merge(target[key], val)
+        else:
+            target[key] = val
+    return target
+
+
+def apply_chrome_profile_preferences(user_data_dir: Path) -> Path:
+    """Disable Chrome Translate, Spellcheck, and Autocorrect in Default/Preferences."""
+    default_dir = user_data_dir / "Default"
+    default_dir.mkdir(parents=True, exist_ok=True)
+    prefs_path = default_dir / "Preferences"
+
+    prefs: dict[str, Any] = {}
+    if prefs_path.is_file():
+        try:
+            loaded = json.loads(prefs_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                prefs = loaded
+        except Exception:
+            prefs = {}
+
+    overrides: dict[str, Any] = {
+        "translate": {"enabled": False},
+        "translate_blocked_languages": [],
+        "browser": {"enable_spellchecking": False},
+        "spellcheck": {
+            "dictionaries": [],
+            "use_spelling_service": False,
+        },
+        "autocorrect": {"enabled": False},
+    }
+    _deep_merge(prefs, overrides)
+
+    serialized = json.dumps(prefs, ensure_ascii=False, separators=(",", ":"))
+    fd, tmp_path = tempfile.mkstemp(prefix=".prefs_", suffix=".tmp", dir=str(default_dir))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(serialized)
+        os.replace(tmp_path, prefs_path)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+    return prefs_path
 
 
 class BrowserProcessManager:
@@ -138,12 +191,16 @@ class BrowserProcessManager:
             chrome_bin = self._resolve_chrome_binary(app_config)
             user_data_dir = self._config_store.get_profile_user_data_dir(profile.id)
 
+            # Enforce disabled Translate, Spellcheck, and Autocorrect in Chrome Preferences
+            apply_chrome_profile_preferences(user_data_dir)
+
             # Always start a local proxy bridge so users can hot-swap Direct <-> Proxy live
             local_proxy_port = self._proxy_manager.start_bridge(profile.id, profile.proxy)
             wm_class = f"cmp-profile-{profile.id}"
 
             ext_info = GitHubExtensionSync.inspect_extension(app_config.extension)
             ext_path_str = str(ext_info.resolved_path) if ext_info.valid else ""
+            target_url = profile.startup_url.strip() or "https://www.google.com"
 
             cmd: list[str] = [
                 chrome_bin,
@@ -154,15 +211,19 @@ class BrowserProcessManager:
                 "--no-default-browser-check",
                 "--disable-session-crashed-bubble",
                 "--disable-background-networking",
-                "--new-window",
+                "--disable-translate",
+                "--disable-features=Translate,TranslateUI",
             ]
 
             if headless:
                 cmd.append("--headless=new")
-            elif sys.platform.startswith("linux"):
-                # Force X11/XWayland + deterministic WM_CLASS for reliable tab embedding on Ubuntu
-                cmd.append("--ozone-platform=x11")
-                cmd.append(f"--class={wm_class}")
+                cmd.append(target_url)
+            else:
+                # App mode renders pure HTML viewport with no address bar or internal Chrome tabs
+                cmd.append(f"--app={target_url}")
+                if sys.platform.startswith("linux"):
+                    cmd.append("--ozone-platform=x11")
+                    cmd.append(f"--class={wm_class}")
 
             use_pipe = app_config.extension_load_mode == ExtensionLoadMode.CDP_PIPE
             cdp_port = 0
@@ -180,9 +241,6 @@ class BrowserProcessManager:
                 except ValueError:
                     pass
 
-            if profile.startup_url.strip():
-                cmd.append(profile.startup_url.strip())
-
             state = ProfileRuntimeState(
                 profile_id=profile.id,
                 status=ProfileStatus.STARTING,
@@ -193,8 +251,8 @@ class BrowserProcessManager:
             self._states[profile.id] = state
 
         self._log(
-            f"[{profile.name}] Khởi chạy Chrome (Proxy: {profile.proxy.display_summary()}, "
-            f"Bridge: 127.0.0.1:{local_proxy_port})..."
+            f"[{profile.name}] Khởi chạy Chrome App Mode -> {target_url} "
+            f"(Proxy: {profile.proxy.display_summary()}, Bridge: 127.0.0.1:{local_proxy_port})..."
         )
 
         try:
@@ -206,14 +264,12 @@ class BrowserProcessManager:
                 state.pid = pipe_proc.pid
                 state.cdp = cdp
             else:
-                creationflags = 0
                 ws_popen = subprocess.Popen(
                     cmd,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     env=env,
-                    creationflags=creationflags,
                 )
                 cdp = CdpClient.from_websocket_port(cdp_port, timeout=15.0)
                 state.ws_popen = ws_popen
@@ -226,7 +282,6 @@ class BrowserProcessManager:
                 f"{version_info.get('product', 'Chrome')})."
             )
 
-            # Load shared extension via CDP Pipe
             if use_pipe and ext_path_str:
                 try:
                     ext_id = cdp.load_unpacked_extension(ext_path_str)
@@ -249,6 +304,16 @@ class BrowserProcessManager:
             state.error_message = str(exc)
             self._cleanup_state_locked(state, keep_error=True)
             raise
+
+    def reload_page(self, profile: ProfileConfig) -> int:
+        """Reload open HTML page(s) inside a running profile."""
+        with self._lock:
+            state = self._states.get(profile.id)
+            if not self.is_running(profile.id) or state is None or state.cdp is None:
+                return 0
+        count = state.cdp.reload_open_pages()
+        self._log(f"[{profile.name}] Đã tải lại trang web ({count} tab).")
+        return count
 
     def reload_extension(self, app_config: AppConfig, profile: ProfileConfig) -> tuple[bool, str]:
         """Reload shared extension on a single running profile without closing Chrome."""

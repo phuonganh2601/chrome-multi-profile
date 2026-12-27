@@ -162,7 +162,12 @@ class ProfileDialog(QDialog):
 
         # Test proxy row
         test_row = QHBoxLayout()
-        self.test_btn = QPushButton("🧪 Test Proxy / Kiểm tra IP")
+        self.test_btn = QPushButton("Test Proxy / Kiểm tra IP")
+        from PySide6.QtCore import QSize
+        from cmp_app.ui.icons import get_icon
+
+        self.test_btn.setIcon(get_icon("activity", size=15))
+        self.test_btn.setIconSize(QSize(15, 15))
         self.test_btn.clicked.connect(self._on_test_proxy)
         self.test_result_label = QLabel("")
         self.test_result_label.setWordWrap(True)

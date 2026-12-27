@@ -77,6 +77,12 @@ QPushButton[variant="ghost"]:hover {
     border-color: #475569;
 }
 
+QPushButton[iconOnly="true"] {
+    padding: 4px;
+    min-width: 30px;
+    min-height: 28px;
+}
+
 QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextEdit {
     background-color: #1E293B;
     color: #F1F5F9;

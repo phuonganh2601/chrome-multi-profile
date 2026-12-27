@@ -1,4 +1,4 @@
-"""Application bootstrapper handling Ubuntu Wayland -> XWayland compatibility before Qt init."""
+"""Application bootstrapper handling Windows AppUserModelID, Ubuntu Wayland->XWayland, and app icon."""
 
 from __future__ import annotations
 
@@ -6,9 +6,19 @@ import os
 import sys
 
 
-def configure_qt_platform_for_embedding() -> None:
-    """Force Qt onto XCB (XWayland) on Linux Wayland sessions so XReparentWindow works."""
-    if sys.platform.startswith("linux") and not os.environ.get("QT_QPA_PLATFORM"):
+def configure_platform_before_qt() -> None:
+    """Apply OS-specific settings that must run before instantiating QApplication."""
+    if sys.platform == "win32":
+        # Ensure Windows Taskbar displays our custom icon & groups windows properly
+        try:
+            import ctypes
+
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                "ChromeMultiProfile.Manager.1"
+            )
+        except Exception:
+            pass
+    elif sys.platform.startswith("linux") and not os.environ.get("QT_QPA_PLATFORM"):
         session_type = os.environ.get("XDG_SESSION_TYPE", "").lower()
         if session_type == "wayland" or os.environ.get("WAYLAND_DISPLAY"):
             if os.environ.get("DISPLAY"):
@@ -16,11 +26,12 @@ def configure_qt_platform_for_embedding() -> None:
 
 
 def main() -> int:
-    configure_qt_platform_for_embedding()
+    configure_platform_before_qt()
 
     from PySide6.QtWidgets import QApplication
 
     from cmp_app.constants import APP_NAME, APP_TITLE
+    from cmp_app.ui.icons import get_app_icon
     from cmp_app.ui.main_window import MainWindow
     from cmp_app.ui.theme import DARK_STYLESHEET
 
@@ -29,6 +40,12 @@ def main() -> int:
     app.setApplicationDisplayName(APP_TITLE)
     app.setStyleSheet(DARK_STYLESHEET)
 
+    app_icon = get_app_icon()
+    if not app_icon.isNull():
+        app.setWindowIcon(app_icon)
+
     window = MainWindow()
+    if not app_icon.isNull():
+        window.setWindowIcon(app_icon)
     window.show()
     return app.exec()

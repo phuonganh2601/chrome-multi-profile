@@ -1,8 +1,8 @@
-"""Left sidebar managing up to 10 Chrome profiles with per-profile status and quick actions."""
+"""Left sidebar managing up to 10 Chrome profiles with per-profile status and crisp SVG actions."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 from cmp_app.browser.process_manager import ProfileStatus
 from cmp_app.constants import MAX_PROFILES
 from cmp_app.models import ProfileConfig
+from cmp_app.ui.icons import get_icon
 
 _STATUS_COLORS = {
     ProfileStatus.RUNNING: "#10B981",
@@ -48,12 +49,25 @@ class ProfileCardWidget(QFrame):
         self.setProperty("role", "card")
         self._build_ui()
 
+    def _make_icon_button(
+        self, icon_name: str, tooltip: str, *, variant: str = "", color: str = "#F8FAFC"
+    ) -> QPushButton:
+        btn = QPushButton()
+        btn.setIcon(get_icon(icon_name, color=color, size=15))
+        btn.setIconSize(QSize(15, 15))
+        btn.setProperty("iconOnly", "true")
+        if variant:
+            btn.setProperty("variant", variant)
+        btn.setFixedSize(32, 30)
+        btn.setToolTip(tooltip)
+        return btn
+
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 8, 10, 8)
         layout.setSpacing(6)
 
-        # Header row: color dot + name + status badge
+        # Header row: status dot + name + color tag
         top = QHBoxLayout()
         top.setSpacing(6)
         dot = QLabel("●")
@@ -81,42 +95,40 @@ class ProfileCardWidget(QFrame):
 
         # Action buttons row
         btns = QHBoxLayout()
-        btns.setSpacing(4)
+        btns.setSpacing(5)
 
         is_running = self.status == ProfileStatus.RUNNING
         is_starting = self.status == ProfileStatus.STARTING
 
-        open_btn = QPushButton("📌 Tab" if is_running else "▶️ Mở")
+        open_btn = QPushButton("Xem Tab" if is_running else "Mở")
+        open_btn.setIcon(get_icon("tab" if is_running else "play", size=14))
+        open_btn.setIconSize(QSize(14, 14))
         open_btn.setProperty("variant", "success" if is_running else "primary")
         open_btn.setEnabled(not is_starting)
         open_btn.clicked.connect(lambda: self.start_or_focus_clicked.emit(self.profile.id))
-        btns.addWidget(open_btn)
+        btns.addWidget(open_btn, 1)
 
-        reload_btn = QPushButton("🔄")
-        reload_btn.setToolTip("Reload Extension cho riêng profile này")
-        reload_btn.setFixedWidth(34)
+        reload_btn = self._make_icon_button(
+            "refresh",
+            "Reload Extension cho riêng profile này",
+            color="#F8FAFC" if is_running else "#64748B",
+        )
         reload_btn.setEnabled(is_running)
         reload_btn.clicked.connect(lambda: self.reload_ext_clicked.emit(self.profile.id))
         btns.addWidget(reload_btn)
 
-        edit_btn = QPushButton("⚙️")
-        edit_btn.setToolTip("Chỉnh sửa Profile / Proxy")
-        edit_btn.setFixedWidth(34)
+        edit_btn = self._make_icon_button("sliders", "Chỉnh sửa Profile / Proxy")
         edit_btn.clicked.connect(lambda: self.edit_clicked.emit(self.profile.id))
         btns.addWidget(edit_btn)
 
         if is_running or is_starting:
-            stop_btn = QPushButton("⏹️")
-            stop_btn.setToolTip("Đóng Profile")
-            stop_btn.setProperty("variant", "danger")
-            stop_btn.setFixedWidth(34)
+            stop_btn = self._make_icon_button("stop", "Đóng Profile", variant="danger")
             stop_btn.clicked.connect(lambda: self.stop_clicked.emit(self.profile.id))
             btns.addWidget(stop_btn)
         else:
-            del_btn = QPushButton("🗑️")
-            del_btn.setToolTip("Xóa Profile")
-            del_btn.setProperty("variant", "ghost")
-            del_btn.setFixedWidth(34)
+            del_btn = self._make_icon_button(
+                "trash", "Xóa Profile", variant="ghost", color="#CBD5E1"
+            )
             del_btn.clicked.connect(lambda: self.delete_clicked.emit(self.profile.id))
             btns.addWidget(del_btn)
 
@@ -135,8 +147,8 @@ class ProfileSidebar(QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setMinimumWidth(250)
-        self.setMaximumWidth(320)
+        self.setMinimumWidth(260)
+        self.setMaximumWidth(330)
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -149,7 +161,9 @@ class ProfileSidebar(QWidget):
         self.count_label.setStyleSheet("font-weight: 700; font-size: 14px; color: #F8FAFC;")
         header.addWidget(self.count_label, 1)
 
-        self.add_btn = QPushButton("+ Thêm")
+        self.add_btn = QPushButton("Thêm")
+        self.add_btn.setIcon(get_icon("plus", size=14))
+        self.add_btn.setIconSize(QSize(14, 14))
         self.add_btn.setProperty("variant", "primary")
         self.add_btn.clicked.connect(self.add_profile_clicked.emit)
         header.addWidget(self.add_btn)
@@ -178,7 +192,6 @@ class ProfileSidebar(QWidget):
         else:
             self.add_btn.setToolTip("Thêm Chrome Profile mới")
 
-        # Clear existing cards (keep trailing stretch)
         while self._list_layout.count() > 1:
             item = self._list_layout.takeAt(0)
             widget = item.widget()

@@ -62,5 +62,12 @@ def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path) -> None:
         sdlg = SettingsDialog(win._config, store.data_dir, parent=win)
         assert sdlg.branch_edit.text() == "main"
         sdlg.close()
+
+        # Verify custom app icon & SVG button icons render cleanly
+        from cmp_app.ui.icons import get_app_icon, get_icon
+
+        assert not get_app_icon().isNull()
+        assert not get_icon("git_pull").isNull()
+        assert not get_icon("reload_page").isNull()
     finally:
         win.close()

@@ -76,9 +76,14 @@ class Win32WindowEmbedder(WindowEmbedder):
             user32.GetClassNameW(hwnd, cls_buf, 256)
             cls_name = cls_buf.value
             if cls_name.startswith("Chrome_WidgetWin"):
-                # Must have non-empty title (filters out hidden helper windows)
                 title_len = user32.GetWindowTextLengthW(hwnd)
-                if title_len > 0:
+                rect = wintypes.RECT()
+                has_size = (
+                    bool(user32.GetWindowRect(hwnd, ctypes.byref(rect)))
+                    and (rect.right - rect.left) >= 100
+                    and (rect.bottom - rect.top) >= 100
+                )
+                if title_len > 0 or has_size:
                     found.append(int(hwnd))
                     return False
             return True

@@ -47,9 +47,20 @@ class SettingsDialog(QDialog):
         root = QVBoxLayout(self)
         root.setSpacing(12)
 
+        from PySide6.QtCore import QSize
+        from cmp_app.ui.icons import get_icon
+
         tabs = QTabWidget()
-        tabs.addTab(self._build_extension_tab(), "🧩 Extension & Private GitHub")
-        tabs.addTab(self._build_browser_tab(), "🌐 Trình duyệt Chrome")
+        tabs.addTab(
+            self._build_extension_tab(),
+            get_icon("puzzle", size=15),
+            "Extension && Private GitHub",
+        )
+        tabs.addTab(
+            self._build_browser_tab(),
+            get_icon("globe", size=15),
+            "Trình duyệt Chrome",
+        )
         root.addWidget(tabs)
 
         footer = QHBoxLayout()
@@ -64,6 +75,9 @@ class SettingsDialog(QDialog):
         root.addLayout(footer)
 
     def _build_extension_tab(self) -> QWidget:
+        from PySide6.QtCore import QSize
+        from cmp_app.ui.icons import get_icon
+
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setSpacing(10)
@@ -77,6 +91,8 @@ class SettingsDialog(QDialog):
         self.shared_dir_edit.setPlaceholderText("Đường dẫn thư mục chứa extension dùng chung...")
         self.shared_dir_edit.textChanged.connect(self._refresh_ext_preview)
         browse_dir_btn = QPushButton("Chọn thư mục...")
+        browse_dir_btn.setIcon(get_icon("folder", size=14))
+        browse_dir_btn.setIconSize(QSize(14, 14))
         browse_dir_btn.clicked.connect(self._browse_shared_dir)
         dir_row.addWidget(self.shared_dir_edit, 1)
         dir_row.addWidget(browse_dir_btn)
@@ -135,9 +151,13 @@ class SettingsDialog(QDialog):
         gh_form.addRow("", self.auto_f5_chk)
 
         btn_row = QHBoxLayout()
-        self.test_gh_btn = QPushButton("🔗 Test kết nối GitHub")
+        self.test_gh_btn = QPushButton("Test kết nối GitHub")
+        self.test_gh_btn.setIcon(get_icon("link", size=14))
+        self.test_gh_btn.setIconSize(QSize(14, 14))
         self.test_gh_btn.clicked.connect(self._on_test_github)
-        self.pull_now_btn = QPushButton("⬇️ Clone / Pull ngay")
+        self.pull_now_btn = QPushButton("Clone / Pull ngay")
+        self.pull_now_btn.setIcon(get_icon("git_pull", size=14))
+        self.pull_now_btn.setIconSize(QSize(14, 14))
         self.pull_now_btn.setProperty("variant", "success")
         self.pull_now_btn.clicked.connect(self._on_pull_now)
         btn_row.addWidget(self.test_gh_btn)
@@ -154,6 +174,9 @@ class SettingsDialog(QDialog):
         return page
 
     def _build_browser_tab(self) -> QWidget:
+        from PySide6.QtCore import QSize
+        from cmp_app.ui.icons import get_icon
+
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setSpacing(10)
@@ -165,6 +188,8 @@ class SettingsDialog(QDialog):
         self.detected_combo = QComboBox()
         self.detected_combo.currentIndexChanged.connect(self._on_detected_selected)
         redetect_btn = QPushButton("Quét lại")
+        redetect_btn.setIcon(get_icon("refresh", size=14))
+        redetect_btn.setIconSize(QSize(14, 14))
         redetect_btn.clicked.connect(self._populate_detected_browsers)
         detect_row.addWidget(self.detected_combo, 1)
         detect_row.addWidget(redetect_btn)
@@ -174,13 +199,17 @@ class SettingsDialog(QDialog):
         self.chrome_path_edit = QLineEdit()
         self.chrome_path_edit.setPlaceholderText("Để trống để tự động chọn trình duyệt đầu tiên")
         browse_bin_btn = QPushButton("Chọn file...")
+        browse_bin_btn.setIcon(get_icon("folder", size=14))
+        browse_bin_btn.setIconSize(QSize(14, 14))
         browse_bin_btn.clicked.connect(self._browse_chrome_binary)
         path_row.addWidget(self.chrome_path_edit, 1)
         path_row.addWidget(browse_bin_btn)
         bin_form.addRow("Đường dẫn Chrome:", path_row)
 
         dl_row = QHBoxLayout()
-        self.download_cft_btn = QPushButton("⬇️ Tải Chrome for Testing (Khuyến nghị nếu cần)")
+        self.download_cft_btn = QPushButton("Tải Chrome for Testing (Khuyến nghị nếu cần)")
+        self.download_cft_btn.setIcon(get_icon("download", size=14))
+        self.download_cft_btn.setIconSize(QSize(14, 14))
         self.download_cft_btn.clicked.connect(self._on_download_cft)
         dl_row.addWidget(self.download_cft_btn)
         dl_row.addStretch()

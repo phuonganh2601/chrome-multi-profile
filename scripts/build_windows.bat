@@ -25,6 +25,12 @@ if errorlevel 1 exit /b 1
 ".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean packaging\chrome_multi_profile.spec
 if errorlevel 1 exit /b 1
 
+if /I "%~1"=="--no-zip" (
+    echo.
+    echo Build complete: dist\ChromeMultiProfile\ChromeMultiProfile.exe
+    exit /b 0
+)
+
 set "ZIP_PATH=dist\ChromeMultiProfile-windows-x64.zip"
 if exist "%ZIP_PATH%" del /f /q "%ZIP_PATH%"
 

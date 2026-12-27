@@ -39,7 +39,7 @@ jobs:
             artifact_path: dist/ChromeMultiProfile-linux-x64.tar.gz
           - os: windows-latest
             artifact_name: ChromeMultiProfile-windows-x64
-            artifact_path: dist/ChromeMultiProfile-windows-x64.zip
+            artifact_path: dist/ChromeMultiProfile
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -52,7 +52,7 @@ jobs:
       - name: Build on Windows
         if: runner.os == 'Windows'
         shell: cmd
-        run: scripts\build_windows.bat
+        run: scripts\build_windows.bat --no-zip
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact_name }}

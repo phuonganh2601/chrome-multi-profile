@@ -6,12 +6,15 @@ from pathlib import Path
 from PyInstaller.utils.hooks import collect_submodules
 
 ROOT = Path(SPECPATH).resolve().parent
+ASSETS_DIR = ROOT / "src" / "cmp_app" / "assets"
+WIN_ICON = str(ASSETS_DIR / "app_icon.ico") if sys.platform == "win32" else None
 
 hiddenimports = [
     *collect_submodules("asyncssh"),
     "cryptography.fernet",
     "psutil",
     "websocket",
+    "PySide6.QtSvg",
 ]
 if sys.platform.startswith("linux"):
     hiddenimports.extend(["Xlib", "Xlib.display", "Xlib.X"])
@@ -45,7 +48,7 @@ a = Analysis(
     [str(ROOT / "main.py")],
     pathex=[str(ROOT / "src")],
     binaries=[],
-    datas=[],
+    datas=[(str(ASSETS_DIR), "cmp_app/assets")],
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
@@ -62,6 +65,7 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name="ChromeMultiProfile",
+    icon=WIN_ICON,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

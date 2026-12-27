@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import platform
-from PySide6.QtCore import Signal
+
+from PySide6.QtCore import QSize, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
 from cmp_app.constants import MAX_PROFILES
 from cmp_app.github_ext.sync_manager import ExtensionInfo
 from cmp_app.models import AppConfig
+from cmp_app.ui.icons import get_icon
 
 
 class DashboardTab(QWidget):
@@ -44,14 +46,13 @@ class DashboardTab(QWidget):
         root.addWidget(title)
 
         subtitle = QLabel(
-            "Quản lý đồng thời tối đa 10 profile Chrome độc lập trong cùng giao diện tab, "
-            "đồng bộ extension từ Private GitHub và cấu hình proxy HTTP / SOCKS4 / SOCKS5 / SSH riêng biệt."
+            "Quản lý đồng thời tối đa 10 profile Chrome độc lập dạng App Mode (chỉ hiển thị nội dung HTML, "
+            "ẩn thanh địa chỉ & tab Chrome), đồng bộ extension từ Private GitHub và cấu hình proxy HTTP / SOCKS4 / SOCKS5 / SSH."
         )
         subtitle.setWordWrap(True)
         subtitle.setProperty("role", "muted")
         root.addWidget(subtitle)
 
-        # Stats grid
         grid = QGridLayout()
         grid.setSpacing(12)
 
@@ -64,7 +65,7 @@ class DashboardTab(QWidget):
         self.env_card, self.env_val, self.env_sub = self._make_stat_card(
             "Nền tảng & Nhúng Tab",
             f"{platform.system()} ({platform.machine()})",
-            "Nhúng cửa sổ Chrome vào tab: Sẵn sàng"
+            "Nhúng Chrome App Mode vào tab: Sẵn sàng"
             if self._embedder_available
             else "Chế độ cửa sổ nổi (không có X11/Win32 embedder)",
         )
@@ -74,7 +75,6 @@ class DashboardTab(QWidget):
         grid.addWidget(self.env_card, 0, 2)
         root.addLayout(grid)
 
-        # Quick actions card
         actions_card = QFrame()
         actions_card.setProperty("role", "card")
         ac_layout = QVBoxLayout(actions_card)
@@ -88,30 +88,35 @@ class DashboardTab(QWidget):
         row = QHBoxLayout()
         row.setSpacing(10)
 
-        btn_pull = QPushButton("⬇️ Pull GitHub && Reload All")
-        btn_pull.setProperty("variant", "primary")
+        def _btn(text: str, icon_name: str, variant: str = "") -> QPushButton:
+            b = QPushButton(text)
+            b.setIcon(get_icon(icon_name, size=15))
+            b.setIconSize(QSize(15, 15))
+            if variant:
+                b.setProperty("variant", variant)
+            return b
+
+        btn_pull = _btn("Pull GitHub && Reload All", "git_pull", "primary")
         btn_pull.clicked.connect(self.pull_and_reload_clicked.emit)
         row.addWidget(btn_pull)
 
-        btn_reload = QPushButton("🔄 Reload All Extensions")
+        btn_reload = _btn("Reload All Extensions", "refresh")
         btn_reload.clicked.connect(self.reload_all_clicked.emit)
         row.addWidget(btn_reload)
 
-        btn_start_all = QPushButton("▶️ Mở tất cả Profile")
-        btn_start_all.setProperty("variant", "success")
+        btn_start_all = _btn("Mở tất cả Profile", "play", "success")
         btn_start_all.clicked.connect(self.start_all_clicked.emit)
         row.addWidget(btn_start_all)
 
-        btn_stop_all = QPushButton("⏹️ Đóng tất cả")
-        btn_stop_all.setProperty("variant", "danger")
+        btn_stop_all = _btn("Đóng tất cả", "stop", "danger")
         btn_stop_all.clicked.connect(self.stop_all_clicked.emit)
         row.addWidget(btn_stop_all)
 
-        btn_add = QPushButton("+ Thêm Profile")
+        btn_add = _btn("Thêm Profile", "plus")
         btn_add.clicked.connect(self.add_profile_clicked.emit)
         row.addWidget(btn_add)
 
-        btn_settings = QPushButton("⚙️ Cài đặt GitHub && Chrome")
+        btn_settings = _btn("Cài đặt GitHub && Chrome", "settings")
         btn_settings.clicked.connect(self.open_settings_clicked.emit)
         row.addWidget(btn_settings)
 
@@ -119,7 +124,6 @@ class DashboardTab(QWidget):
         ac_layout.addLayout(row)
         root.addWidget(actions_card)
 
-        # Helpful tips card
         tips = QFrame()
         tips.setProperty("role", "card")
         tips_layout = QVBoxLayout(tips)
@@ -129,10 +133,10 @@ class DashboardTab(QWidget):
         tips_title.setStyleSheet("font-weight: 600; font-size: 14px;")
         tips_layout.addWidget(tips_title)
         tips_body = QLabel(
-            "1. Vào Cài đặt → chọn Thư mục Extension chung, nhập URL Private GitHub repo + PAT Token, rồi bấm Clone/Pull.\n"
-            "2. Ở cột bên trái, thêm tối đa 10 Profile và cài đặt Proxy riêng (HTTP/HTTPS, SOCKS4, SOCKS5, SSH có user/pass).\n"
-            "3. Bấm 'Mở' trên từng profile — cửa sổ Chrome sẽ xuất hiện gọn trong các Tab phía trên.\n"
-            "4. Khi cập nhật code trên GitHub, chỉ cần bấm 'Pull GitHub & Reload All' để tự động cập nhật tất cả profile đang chạy."
+            "1. Vào Cài đặt -> chọn Thư mục Extension chung, nhập URL Private GitHub repo + PAT Token, rồi bấm Clone/Pull.\n"
+            "2. Ở cột bên trái, thêm tối đa 10 Profile, nhập URL cố định và cấu hình Proxy riêng (HTTP/HTTPS, SOCKS4, SOCKS5, SSH).\n"
+            "3. Bấm 'Mở' trên từng profile — trang web sẽ hiển thị thuần nội dung HTML (không thanh địa chỉ, không tab Chrome, tắt dịch & tự sửa chính tả).\n"
+            "4. Khi cập nhật code trên GitHub, bấm 'Pull GitHub & Reload All' để cập nhật đồng loạt mọi profile đang chạy."
         )
         tips_body.setProperty("role", "muted")
         tips_body.setWordWrap(True)

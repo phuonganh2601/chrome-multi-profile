@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -33,6 +33,7 @@ from cmp_app.proxy.manager import ProxyBridgeManager, ProxyTestResult
 from cmp_app.storage.config_store import ConfigStore, MaxProfilesReachedError
 from cmp_app.ui.browser_tab import EmbeddedBrowserTab
 from cmp_app.ui.dashboard_tab import DashboardTab
+from cmp_app.ui.icons import get_app_icon, get_dot_icon, get_icon
 from cmp_app.ui.profile_dialog import ProfileDialog
 from cmp_app.ui.profile_sidebar import ProfileSidebar
 from cmp_app.ui.settings_dialog import SettingsDialog
@@ -45,6 +46,9 @@ class MainWindow(QMainWindow):
     def __init__(self, config_store: ConfigStore | None = None) -> None:
         super().__init__()
         self.setWindowTitle(APP_TITLE)
+        app_icon = get_app_icon()
+        if not app_icon.isNull():
+            self.setWindowIcon(app_icon)
         self.resize(1440, 900)
 
         self._config_store = config_store or ConfigStore()
@@ -62,7 +66,6 @@ class MainWindow(QMainWindow):
         self._build_toolbar()
         self._build_central()
 
-        # Periodic UI sync timer (process liveness, proxy stats, pending logs)
         self._tick_timer = QTimer(self)
         self._tick_timer.setInterval(800)
         self._tick_timer.timeout.connect(self._on_tick)
@@ -71,39 +74,50 @@ class MainWindow(QMainWindow):
         self._refresh_all_ui()
         self.append_log("Ứng dụng Chrome Multi-Profile Manager đã sẵn sàng.")
 
+    def _make_tb_btn(
+        self, text: str, icon_name: str, *, variant: str = "", checkable: bool = False
+    ) -> QPushButton:
+        btn = QPushButton(text)
+        btn.setIcon(get_icon(icon_name, size=15))
+        btn.setIconSize(QSize(15, 15))
+        if variant:
+            btn.setProperty("variant", variant)
+        if checkable:
+            btn.setCheckable(True)
+        return btn
+
     def _build_toolbar(self) -> None:
         tb = QToolBar("Thanh công cụ chính")
         tb.setMovable(False)
         self.addToolBar(tb)
 
-        self.ext_pill = QLabel("Extension: Chưa cấu hình")
+        self.ext_pill = QLabel("Extension: Chưa sẵn sàng")
         self.ext_pill.setProperty("role", "pill_warn")
         tb.addWidget(self.ext_pill)
 
         tb.addSeparator()
 
-        self.pull_reload_btn = QPushButton("⬇️ Pull GitHub && Reload All")
-        self.pull_reload_btn.setProperty("variant", "primary")
+        self.pull_reload_btn = self._make_tb_btn(
+            "Pull GitHub && Reload All", "git_pull", variant="primary"
+        )
         self.pull_reload_btn.setToolTip(
             "Pull phiên bản mới nhất từ Private GitHub và reload extension trên toàn bộ profile đang chạy"
         )
         self.pull_reload_btn.clicked.connect(self.pull_github_and_reload_all)
         tb.addWidget(self.pull_reload_btn)
 
-        self.reload_all_btn = QPushButton("🔄 Reload All Ext")
+        self.reload_all_btn = self._make_tb_btn("Reload All Ext", "refresh")
         self.reload_all_btn.setToolTip("Reload thư mục extension chung cho tất cả profile đang chạy")
         self.reload_all_btn.clicked.connect(self.reload_all_extensions)
         tb.addWidget(self.reload_all_btn)
 
         tb.addSeparator()
 
-        self.start_all_btn = QPushButton("▶️ Mở tất cả")
-        self.start_all_btn.setProperty("variant", "success")
+        self.start_all_btn = self._make_tb_btn("Mở tất cả", "play", variant="success")
         self.start_all_btn.clicked.connect(self.start_all_profiles)
         tb.addWidget(self.start_all_btn)
 
-        self.stop_all_btn = QPushButton("⏹️ Đóng tất cả")
-        self.stop_all_btn.setProperty("variant", "danger")
+        self.stop_all_btn = self._make_tb_btn("Đóng tất cả", "stop", variant="danger")
         self.stop_all_btn.clicked.connect(self.stop_all_profiles)
         tb.addWidget(self.stop_all_btn)
 
@@ -113,19 +127,17 @@ class MainWindow(QMainWindow):
         )
         tb.addWidget(spacer)
 
-        self.toggle_sidebar_btn = QPushButton("☰ Profiles")
-        self.toggle_sidebar_btn.setCheckable(True)
+        self.toggle_sidebar_btn = self._make_tb_btn("Profiles", "sidebar", checkable=True)
         self.toggle_sidebar_btn.setChecked(True)
         self.toggle_sidebar_btn.toggled.connect(self._toggle_sidebar)
         tb.addWidget(self.toggle_sidebar_btn)
 
-        self.toggle_log_btn = QPushButton("📋 Log")
-        self.toggle_log_btn.setCheckable(True)
+        self.toggle_log_btn = self._make_tb_btn("Log", "terminal", checkable=True)
         self.toggle_log_btn.setChecked(True)
         self.toggle_log_btn.toggled.connect(self._toggle_log_drawer)
         tb.addWidget(self.toggle_log_btn)
 
-        self.settings_btn = QPushButton("⚙️ Cài đặt")
+        self.settings_btn = self._make_tb_btn("Cài đặt", "settings")
         self.settings_btn.clicked.connect(self.open_settings_dialog)
         tb.addWidget(self.settings_btn)
 
@@ -137,8 +149,6 @@ class MainWindow(QMainWindow):
         main_layout.setSpacing(6)
 
         self.vertical_splitter = QSplitter(Qt.Orientation.Vertical)
-
-        # Upper split: Sidebar | Tabbed Browser Workspace
         self.horizontal_splitter = QSplitter(Qt.Orientation.Horizontal)
 
         self.sidebar = ProfileSidebar()
@@ -152,6 +162,7 @@ class MainWindow(QMainWindow):
         self.tab_widget = QTabWidget()
         self.tab_widget.setTabsClosable(True)
         self.tab_widget.setMovable(True)
+        self.tab_widget.setIconSize(QSize(14, 14))
         self.tab_widget.tabCloseRequested.connect(self._on_tab_close_requested)
         self.tab_widget.currentChanged.connect(self._on_active_tab_changed)
 
@@ -163,9 +174,10 @@ class MainWindow(QMainWindow):
         self.dashboard_tab.open_settings_clicked.connect(self.open_settings_dialog)
         self.dashboard_tab.add_profile_clicked.connect(self.open_add_profile_dialog)
 
-        self.tab_widget.addTab(self.dashboard_tab, "🏠 Tổng quan")
-        # Hide close button on the pinned Dashboard tab
-        close_btn = self.tab_widget.tabBar().tabButton(0, self.tab_widget.tabBar().ButtonPosition.RightSide)
+        self.tab_widget.addTab(self.dashboard_tab, get_icon("home", size=14), "Tổng quan")
+        close_btn = self.tab_widget.tabBar().tabButton(
+            0, self.tab_widget.tabBar().ButtonPosition.RightSide
+        )
         if close_btn:
             close_btn.hide()
 
@@ -173,9 +185,8 @@ class MainWindow(QMainWindow):
         self.horizontal_splitter.addWidget(self.tab_widget)
         self.horizontal_splitter.setStretchFactor(0, 0)
         self.horizontal_splitter.setStretchFactor(1, 1)
-        self.horizontal_splitter.setSizes([270, 1150])
+        self.horizontal_splitter.setSizes([275, 1145])
 
-        # Bottom collapsible Activity Log drawer
         self.log_drawer = QWidget()
         log_layout = QVBoxLayout(self.log_drawer)
         log_layout.setContentsMargins(2, 2, 2, 2)
@@ -232,7 +243,7 @@ class MainWindow(QMainWindow):
         if on_err:
             worker.failed.connect(on_err)
         else:
-            worker.failed.connect(lambda err: self.append_log(f"❌ Lỗi: {err}"))
+            worker.failed.connect(lambda err: self.append_log(f"[Lỗi] {err}"))
         worker.finished.connect(_cleanup)
         worker.start()
         return worker
@@ -260,10 +271,10 @@ class MainWindow(QMainWindow):
         ext_info = GitHubExtensionSync.inspect_extension(self._config.extension)
         if ext_info.valid:
             sha = f" ({ext_info.git_commit})" if ext_info.git_commit else ""
-            self.ext_pill.setText(f"🧩 {ext_info.name} v{ext_info.version}{sha}")
+            self.ext_pill.setText(f"Extension: {ext_info.name} v{ext_info.version}{sha}")
             self.ext_pill.setProperty("role", "pill_ok")
         else:
-            self.ext_pill.setText("🧩 Extension: Chưa sẵn sàng")
+            self.ext_pill.setText("Extension: Chưa sẵn sàng")
             self.ext_pill.setProperty("role", "pill_warn")
         self.ext_pill.style().unpolish(self.ext_pill)
         self.ext_pill.style().polish(self.ext_pill)
@@ -334,6 +345,7 @@ class MainWindow(QMainWindow):
                 idx = self.tab_widget.indexOf(tab)
                 if idx >= 0:
                     self.tab_widget.setTabText(idx, self._tab_title_for(updated))
+                    self.tab_widget.setTabIcon(idx, get_dot_icon(updated.color_tag))
             self.append_log(
                 f"Đã cập nhật profile '{updated.name}' (Proxy: {updated.proxy.display_summary()})."
             )
@@ -372,7 +384,7 @@ class MainWindow(QMainWindow):
 
     def _tab_title_for(self, profile: ProfileConfig) -> str:
         tag = profile.proxy.proxy_type.label if profile.proxy.is_active() else "Direct"
-        return f"● {profile.name} ({tag})"
+        return f"{profile.name} ({tag})"
 
     def start_or_focus_profile(self, profile_id: str) -> None:
         if profile_id in self._tabs_by_profile:
@@ -384,12 +396,12 @@ class MainWindow(QMainWindow):
         if prof is None:
             return
 
-        # Create tab immediately for responsive UX
         tab = EmbeddedBrowserTab(
             prof,
             embedder=self._embedder,
             auto_embed=self._config.embed_browsers,
         )
+        tab.reload_page_requested.connect(self.reload_profile_page)
         tab.reload_extension_requested.connect(self.reload_single_extension)
         tab.check_proxy_requested.connect(self.check_profile_proxy)
         tab.edit_proxy_requested.connect(self.open_edit_profile_dialog)
@@ -397,7 +409,9 @@ class MainWindow(QMainWindow):
         tab.log_message.connect(self.append_log)
 
         self._tabs_by_profile[prof.id] = tab
-        idx = self.tab_widget.addTab(tab, self._tab_title_for(prof))
+        idx = self.tab_widget.addTab(
+            tab, get_dot_icon(prof.color_tag), self._tab_title_for(prof)
+        )
         self.tab_widget.setCurrentIndex(idx)
 
         def _on_started(state: ProfileRuntimeState) -> None:
@@ -407,7 +421,7 @@ class MainWindow(QMainWindow):
             self._refresh_all_ui()
 
         def _on_start_err(err: str) -> None:
-            self.append_log(f"❌ [{prof.name}] Không thể mở Chrome: {err}")
+            self.append_log(f"[Lỗi] [{prof.name}] Không thể mở Chrome: {err}")
             self._remove_browser_tab(prof.id)
             self._refresh_all_ui()
             QMessageBox.critical(self, f"Lỗi mở {prof.name}", err)
@@ -466,7 +480,13 @@ class MainWindow(QMainWindow):
         for tab in self._tabs_by_profile.values():
             tab.set_tab_active(tab is active_widget)
 
-    # --- Extension Reload & GitHub Pull ---
+    # --- Page Reload, Extension Reload & GitHub Pull ---
+
+    def reload_profile_page(self, profile_id: str) -> None:
+        prof = self._find_profile(profile_id)
+        if prof is None:
+            return
+        self._run_worker(self._browser_manager.reload_page, profile=prof)
 
     def reload_single_extension(self, profile_id: str) -> None:
         prof = self._find_profile(profile_id)
@@ -505,7 +525,7 @@ class MainWindow(QMainWindow):
 
         def _err(err: str) -> None:
             self.reload_all_btn.setEnabled(True)
-            self.append_log(f"❌ Reload All lỗi: {err}")
+            self.append_log(f"[Lỗi] Reload All thất bại: {err}")
 
         self._run_worker(
             self._browser_manager.reload_all_extensions,
@@ -526,7 +546,7 @@ class MainWindow(QMainWindow):
 
         self.pull_reload_btn.setEnabled(False)
         self.reload_all_btn.setEnabled(False)
-        self.append_log("⬇️ Đang pull phiên bản extension mới nhất từ GitHub...")
+        self.append_log("Đang pull phiên bản extension mới nhất từ GitHub...")
 
         def _task() -> tuple[SyncResult, dict[str, tuple[bool, str]]]:
             sync_res = GitHubExtensionSync.sync(self._config.extension)
@@ -542,25 +562,25 @@ class MainWindow(QMainWindow):
             for line in sync_res.logs:
                 self.append_log(f"  [git] {line}")
             if not sync_res.ok:
-                self.append_log(f"❌ Pull GitHub thất bại: {sync_res.error}")
+                self.append_log(f"[Lỗi] Pull GitHub thất bại: {sync_res.error}")
                 QMessageBox.warning(self, "Pull GitHub thất bại", sync_res.error)
             else:
                 info = sync_res.extension_info
                 ver_txt = f"{info.name} v{info.version}" if info else "Extension"
                 self.append_log(
-                    f"✅ Pull GitHub thành công: {ver_txt} ({sync_res.new_commit})."
+                    f"[OK] Pull GitHub thành công: {ver_txt} ({sync_res.new_commit})."
                 )
                 if reload_res:
                     ok_cnt = sum(1 for ok, _ in reload_res.values() if ok)
                     self.append_log(
-                        f"🔄 Đã tự động reload extension cho {ok_cnt}/{len(reload_res)} profile đang chạy."
+                        f"Đã tự động reload extension cho {ok_cnt}/{len(reload_res)} profile đang chạy."
                     )
             self._refresh_all_ui()
 
         def _err(err: str) -> None:
             self.pull_reload_btn.setEnabled(True)
             self.reload_all_btn.setEnabled(True)
-            self.append_log(f"❌ Lỗi Pull & Reload: {err}")
+            self.append_log(f"[Lỗi] Pull & Reload thất bại: {err}")
 
         self._run_worker(_task, on_ok=_done, on_err=_err)
 
@@ -574,12 +594,12 @@ class MainWindow(QMainWindow):
             if res.ok:
                 loc = f" ({res.country})" if res.country else ""
                 isp = f" · {res.isp}" if res.isp else ""
-                msg = f"[{prof.name}] ✅ IP đầu ra: {res.ip}{loc}{isp} — {res.latency_ms} ms"
-                self.append_log(msg)
+                msg = f"[{prof.name}] IP đầu ra: {res.ip}{loc}{isp} — {res.latency_ms} ms"
+                self.append_log(f"[OK] {msg}")
                 QMessageBox.information(self, f"Check IP — {prof.name}", msg)
             else:
-                msg = f"[{prof.name}] ❌ Kiểm tra proxy thất bại: {res.error}"
-                self.append_log(msg)
+                msg = f"[{prof.name}] Kiểm tra proxy thất bại: {res.error}"
+                self.append_log(f"[Lỗi] {msg}")
                 QMessageBox.warning(self, f"Check IP — {prof.name}", msg)
 
         self._run_worker(self._proxy_manager.test_proxy, on_ok=_done, proxy=prof.proxy)

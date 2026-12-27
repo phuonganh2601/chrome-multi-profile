@@ -1,8 +1,8 @@
-"""Embedded Chrome browser tab widget with per-profile controls and Detach/Re-dock."""
+"""Embedded Chrome browser tab widget with per-profile controls, crisp SVG icons, and Detach/Re-dock."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QResizeEvent, QShowEvent
 from PySide6.QtWidgets import (
     QFrame,
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 from cmp_app.browser.embedder.base import WindowEmbedder
 from cmp_app.models import ProfileConfig
 from cmp_app.proxy.bridge import BridgeStats
+from cmp_app.ui.icons import get_icon
 
 
 class _NativeHostCanvas(QWidget):
@@ -46,8 +47,9 @@ class _NativeHostCanvas(QWidget):
 
 
 class EmbeddedBrowserTab(QWidget):
-    """Represents one running Chrome profile embedded inside a QTabWidget tab."""
+    """Represents one running Chrome App-Mode profile embedded inside a QTabWidget tab."""
 
+    reload_page_requested = Signal(str)
     reload_extension_requested = Signal(str)
     check_proxy_requested = Signal(str)
     edit_proxy_requested = Signal(str)
@@ -83,18 +85,29 @@ class EmbeddedBrowserTab(QWidget):
     def profile_id(self) -> str:
         return self._profile.id
 
+    def _make_bar_btn(
+        self, text: str, icon_name: str, tooltip: str, variant: str = ""
+    ) -> QPushButton:
+        btn = QPushButton(text)
+        btn.setIcon(get_icon(icon_name, size=14))
+        btn.setIconSize(QSize(14, 14))
+        btn.setToolTip(tooltip)
+        if variant:
+            btn.setProperty("variant", variant)
+        return btn
+
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # --- Compact 38px per-tab control strip ---
+        # --- Compact 40px per-tab control strip ---
         bar = QFrame()
         bar.setProperty("role", "tab_toolbar")
         bar.setFixedHeight(40)
         bar_layout = QHBoxLayout(bar)
         bar_layout.setContentsMargins(10, 4, 10, 4)
-        bar_layout.setSpacing(8)
+        bar_layout.setSpacing(6)
 
         self.dot_label = QLabel("●")
         self.dot_label.setStyleSheet(f"color: {self._profile.color_tag}; font-size: 14px;")
@@ -114,35 +127,61 @@ class EmbeddedBrowserTab(QWidget):
 
         bar_layout.addStretch()
 
-        self.reload_ext_btn = QPushButton("🔄 Reload Ext")
-        self.reload_ext_btn.setToolTip("Reload extension cho riêng profile này")
+        self.reload_page_btn = self._make_bar_btn(
+            "Tải lại trang",
+            "reload_page",
+            "Tải lại trang web hiện tại (F5)",
+        )
+        self.reload_page_btn.clicked.connect(
+            lambda: self.reload_page_requested.emit(self._profile.id)
+        )
+        bar_layout.addWidget(self.reload_page_btn)
+
+        self.reload_ext_btn = self._make_bar_btn(
+            "Reload Ext",
+            "refresh",
+            "Reload extension cho riêng profile này",
+        )
         self.reload_ext_btn.clicked.connect(
             lambda: self.reload_extension_requested.emit(self._profile.id)
         )
         bar_layout.addWidget(self.reload_ext_btn)
 
-        self.check_ip_btn = QPushButton("🌐 Check IP")
-        self.check_ip_btn.setToolTip("Kiểm tra IP đầu ra qua proxy của profile này")
+        self.check_ip_btn = self._make_bar_btn(
+            "Check IP",
+            "globe",
+            "Kiểm tra IP đầu ra qua proxy của profile này",
+        )
         self.check_ip_btn.clicked.connect(
             lambda: self.check_proxy_requested.emit(self._profile.id)
         )
         bar_layout.addWidget(self.check_ip_btn)
 
-        self.edit_proxy_btn = QPushButton("⚙️ Proxy")
-        self.edit_proxy_btn.setToolTip("Chỉnh sửa & đổi proxy nóng không cần tắt Chrome")
+        self.edit_proxy_btn = self._make_bar_btn(
+            "Proxy",
+            "sliders",
+            "Chỉnh sửa & đổi proxy nóng không cần tắt Chrome",
+        )
         self.edit_proxy_btn.clicked.connect(
             lambda: self.edit_proxy_requested.emit(self._profile.id)
         )
         bar_layout.addWidget(self.edit_proxy_btn)
 
-        self.detach_btn = QPushButton("↗️ Tách cửa sổ")
-        self.detach_btn.setToolTip("Tách cửa sổ Chrome ra ngoài hoặc gắn lại vào tab")
+        self.detach_btn = self._make_bar_btn(
+            "Tách cửa sổ",
+            "detach",
+            "Tách cửa sổ Chrome ra ngoài hoặc gắn lại vào tab",
+        )
         self.detach_btn.clicked.connect(self._toggle_detach)
         self.detach_btn.setEnabled(self._embedder.is_available())
         bar_layout.addWidget(self.detach_btn)
 
-        self.stop_btn = QPushButton("⏹️ Đóng")
-        self.stop_btn.setProperty("variant", "danger")
+        self.stop_btn = self._make_bar_btn(
+            "Đóng",
+            "stop",
+            "Đóng profile Chrome này",
+            variant="danger",
+        )
         self.stop_btn.clicked.connect(
             lambda: self.stop_profile_requested.emit(self._profile.id)
         )
@@ -155,7 +194,6 @@ class EmbeddedBrowserTab(QWidget):
         self._stack = QStackedLayout(self._viewport_host)
         self._stack.setContentsMargins(0, 0, 0, 0)
 
-        # Index 0: Placeholder / Detached view
         placeholder = QWidget()
         placeholder.setStyleSheet("background-color: #0B1120;")
         ph_layout = QVBoxLayout(placeholder)
@@ -168,20 +206,21 @@ class EmbeddedBrowserTab(QWidget):
         ph_layout.addWidget(self.status_title)
 
         self.status_subtitle = QLabel(
-            "Trình duyệt sẽ tự động được nhúng vào khung này ngay khi cửa sổ Chrome sẵn sàng."
+            "Trang web sẽ tự động được nhúng vào khung này ngay khi Chrome sẵn sàng."
         )
         self.status_subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.status_subtitle.setWordWrap(True)
         self.status_subtitle.setProperty("role", "muted")
         ph_layout.addWidget(self.status_subtitle)
 
-        self.reattach_big_btn = QPushButton("↙️ Gắn cửa sổ Chrome lại vào Tab")
+        self.reattach_big_btn = QPushButton("Gắn cửa sổ Chrome lại vào Tab")
+        self.reattach_big_btn.setIcon(get_icon("dock", size=15))
+        self.reattach_big_btn.setIconSize(QSize(15, 15))
         self.reattach_big_btn.setProperty("variant", "primary")
         self.reattach_big_btn.setVisible(False)
         self.reattach_big_btn.clicked.connect(self.reattach)
         ph_layout.addWidget(self.reattach_big_btn, alignment=Qt.AlignmentFlag.AlignCenter)
 
-        # Index 1: Native OS embedding canvas
         self._canvas = _NativeHostCanvas()
         self._canvas.resized.connect(self._on_canvas_resized)
 
@@ -190,6 +229,14 @@ class EmbeddedBrowserTab(QWidget):
         self._stack.setCurrentIndex(0)
 
         root.addWidget(self._viewport_host, 1)
+
+    def _set_detach_button_state(self, embedded: bool) -> None:
+        if embedded:
+            self.detach_btn.setText("Tách cửa sổ")
+            self.detach_btn.setIcon(get_icon("detach", size=14))
+        else:
+            self.detach_btn.setText("Gắn vào Tab")
+            self.detach_btn.setIcon(get_icon("dock", size=14))
 
     def update_profile_info(self, profile: ProfileConfig) -> None:
         self._profile = profile
@@ -221,7 +268,7 @@ class EmbeddedBrowserTab(QWidget):
             )
             if self._embedder.is_available():
                 self.reattach_big_btn.setVisible(True)
-                self.detach_btn.setText("↙️ Gắn vào Tab")
+                self._set_detach_button_state(False)
 
     def _poll_for_chrome_window(self) -> None:
         self._poll_attempts += 1
@@ -242,7 +289,7 @@ class EmbeddedBrowserTab(QWidget):
                 "Bạn có thể bấm nút bên dưới để thử gắn lại."
             )
             self.reattach_big_btn.setVisible(self._embedder.is_available())
-            self.detach_btn.setText("↙️ Gắn vào Tab")
+            self._set_detach_button_state(False)
             self.log_message.emit(
                 f"[{self._profile.name}] Không bắt được window handle để nhúng tự động (chạy cửa sổ nổi)."
             )
@@ -257,19 +304,19 @@ class EmbeddedBrowserTab(QWidget):
         if ok:
             self._is_embedded = True
             self.reattach_big_btn.setVisible(False)
-            self.detach_btn.setText("↗️ Tách cửa sổ")
+            self._set_detach_button_state(True)
             self._embedder.set_visible(self._browser_win_id, self._is_active_tab)
             if self._is_active_tab:
                 self._embedder.focus(self._browser_win_id)
             self.log_message.emit(
-                f"[{self._profile.name}] Đã nhúng cửa sổ Chrome vào Tab thành công."
+                f"[{self._profile.name}] Đã nhúng cửa sổ Chrome (App Mode) vào Tab thành công."
             )
         else:
             self._is_embedded = False
             self._stack.setCurrentIndex(0)
             self.status_title.setText("Chrome đang chạy ở chế độ cửa sổ nổi")
             self.reattach_big_btn.setVisible(True)
-            self.detach_btn.setText("↙️ Gắn vào Tab")
+            self._set_detach_button_state(False)
 
     def _on_canvas_resized(self, width: int, height: int) -> None:
         if self._is_embedded and self._browser_win_id:
@@ -301,7 +348,7 @@ class EmbeddedBrowserTab(QWidget):
             "Bấm nút bên dưới bất cứ lúc nào để gắn lại cửa sổ Chrome vào tab này."
         )
         self.reattach_big_btn.setVisible(self._embedder.is_available())
-        self.detach_btn.setText("↙️ Gắn vào Tab")
+        self._set_detach_button_state(False)
 
     def reattach(self) -> None:
         if not self._embedder.is_available():
