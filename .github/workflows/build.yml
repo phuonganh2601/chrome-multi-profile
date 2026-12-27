@@ -27,6 +27,7 @@ jobs:
       - name: Run unit & smoke tests
         env:
           QT_QPA_PLATFORM: offscreen
+          QT_NO_CPU_FEATURE: "ssse3 sse4.1 sse4.2 popcnt avx avx2"
         run: pytest -v tests/ -k "not real_chrome"
 
   build:

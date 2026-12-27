@@ -1,4 +1,5 @@
-PySide6>=6.7.0
+# Keep <6.10.0 (Qt 6.9.x) so Linux builds work on x86-64-v1 VPS CPUs without SSE4.2/POPCNT
+PySide6>=6.7.0,<6.10.0
 asyncssh>=2.14.0
 cryptography>=42.0.0
 psutil>=5.9.0
