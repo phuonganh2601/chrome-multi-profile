@@ -69,5 +69,56 @@ def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path) -> None:
         assert not get_app_icon().isNull()
         assert not get_icon("git_pull").isNull()
         assert not get_icon("reload_page").isNull()
+        assert not get_icon("close").isNull()
+        assert not get_icon("copy").isNull()
     finally:
         win.close()
+
+
+def test_add_duplicate_persist_and_tab_close_button(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cmp_app.models import ProxyConfig
+
+    store = ConfigStore(data_dir=tmp_path)
+    win = MainWindow(config_store=store)
+    try:
+        # Configure Profile 1 with custom URL & SSH proxy
+        win._config.profiles[0].startup_url = "https://example.com/app"
+        win._config.profiles[0].proxy = ProxyConfig(
+            proxy_type=ProxyType.SSH,
+            host="10.0.0.8",
+            port=22,
+            username="ssh_u",
+            password="ssh_secret_password",
+            enabled=True,
+        )
+        store.save(win._config)
+
+        # Duplicate Profile 1 via MainWindow.duplicate_profile (auto-accept dialog)
+        monkeypatch.setattr(ProfileDialog, "exec", lambda self: 1)
+        win.duplicate_profile(win._config.profiles[0].id)
+        qapp.processEvents()
+
+        assert len(win._config.profiles) == 2
+        assert win.sidebar._list_layout.count() - 1 == 2
+        cloned = win._config.profiles[1]
+        assert cloned.id != win._config.profiles[0].id
+        assert cloned.name == "Profile 1 (Copy)"
+        assert cloned.startup_url == "https://example.com/app"
+        assert cloned.proxy.host == "10.0.0.8"
+        assert cloned.proxy.password == "ssh_secret_password"
+
+        # Verify custom close button widget helper
+        close_holder = win._make_tab_close_button(cloned.id)
+        assert close_holder is not None
+    finally:
+        win.close()
+
+    # Reopen MainWindow from disk -> both profiles must persist!
+    win2 = MainWindow(config_store=ConfigStore(data_dir=tmp_path))
+    try:
+        assert [p.name for p in win2._config.profiles] == ["Profile 1", "Profile 1 (Copy)"]
+        assert win2._config.profiles[1].proxy.password == "ssh_secret_password"
+    finally:
+        win2.close()

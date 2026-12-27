@@ -176,14 +176,14 @@ class MainWindow(QMainWindow):
         self.sidebar.start_or_focus_profile.connect(self.start_or_focus_profile)
         self.sidebar.stop_profile.connect(self.stop_profile)
         self.sidebar.reload_profile_extension.connect(self.reload_single_extension)
+        self.sidebar.duplicate_profile.connect(self.duplicate_profile)
         self.sidebar.edit_profile.connect(self.open_edit_profile_dialog)
         self.sidebar.delete_profile.connect(self.delete_profile)
 
         self.tab_widget = QTabWidget()
-        self.tab_widget.setTabsClosable(True)
+        self.tab_widget.setTabsClosable(False)
         self.tab_widget.setMovable(True)
         self.tab_widget.setIconSize(QSize(14, 14))
-        self.tab_widget.tabCloseRequested.connect(self._on_tab_close_requested)
         self.tab_widget.currentChanged.connect(self._on_active_tab_changed)
 
         self.dashboard_tab = DashboardTab(embedder_available=self._embedder.is_available())
@@ -195,17 +195,12 @@ class MainWindow(QMainWindow):
         self.dashboard_tab.add_profile_clicked.connect(self.open_add_profile_dialog)
 
         self.tab_widget.addTab(self.dashboard_tab, get_icon("home", size=14), "Tổng quan")
-        close_btn = self.tab_widget.tabBar().tabButton(
-            0, self.tab_widget.tabBar().ButtonPosition.RightSide
-        )
-        if close_btn:
-            close_btn.hide()
 
         self.horizontal_splitter.addWidget(self.sidebar)
         self.horizontal_splitter.addWidget(self.tab_widget)
         self.horizontal_splitter.setStretchFactor(0, 0)
         self.horizontal_splitter.setStretchFactor(1, 1)
-        self.horizontal_splitter.setSizes([275, 1145])
+        self.horizontal_splitter.setSizes([296, 1124])
 
         self.log_drawer = QWidget()
         log_layout = QVBoxLayout(self.log_drawer)
@@ -273,6 +268,24 @@ class MainWindow(QMainWindow):
 
     def _toggle_log_drawer(self, visible: bool) -> None:
         self.log_drawer.setVisible(visible)
+
+    def _make_tab_close_button(self, profile_id: str) -> QWidget:
+        """Create a crisp, vertically centered 20x20 SVG X button with clean right padding."""
+        holder = QWidget()
+        holder.setStyleSheet("background-color: transparent;")
+        lay = QHBoxLayout(holder)
+        lay.setContentsMargins(6, 0, 4, 0)
+        lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        btn = QPushButton()
+        btn.setIcon(get_icon("close", color="#CBD5E1", size=12))
+        btn.setIconSize(QSize(12, 12))
+        btn.setFixedSize(20, 20)
+        btn.setProperty("tabClose", "true")
+        btn.setToolTip("Đóng profile này")
+        btn.clicked.connect(lambda _checked=False, pid=profile_id: self.stop_profile(pid))
+        lay.addWidget(btn)
+        return holder
 
     # --- UI Refresh ---
 
@@ -347,8 +360,59 @@ class MainWindow(QMainWindow):
                     f"Đã thêm profile '{created.name}' (Proxy: {created.proxy.display_summary()})."
                 )
                 self._refresh_all_ui()
+                self.sidebar.scroll_to_bottom()
             except MaxProfilesReachedError as exc:
                 QMessageBox.warning(self, "Giới hạn Profile", str(exc))
+            except Exception as exc:
+                self.append_log(f"[Lỗi] Không thể lưu profile mới: {exc}")
+                QMessageBox.critical(
+                    self, "Lỗi lưu Profile", f"Không thể lưu profile vào config.json:\n{exc}"
+                )
+
+    def duplicate_profile(self, profile_id: str) -> None:
+        """Clone an existing profile (new unique ID + copied URL/Proxy/Flags) and open editor."""
+        if len(self._config.profiles) >= MAX_PROFILES:
+            QMessageBox.information(
+                self,
+                "Đã đạt giới hạn",
+                f"Chương trình hỗ trợ tối đa {MAX_PROFILES} profile.",
+            )
+            return
+        orig = self._find_profile(profile_id)
+        if orig is None:
+            return
+
+        import copy
+        import uuid
+
+        next_color = PROFILE_COLORS[len(self._config.profiles) % len(PROFILE_COLORS)]
+        cloned = copy.deepcopy(orig)
+        cloned.id = uuid.uuid4().hex[:10]
+        cloned.name = f"{orig.name} (Copy)"
+        cloned.color_tag = next_color
+
+        dlg = ProfileDialog(
+            self._proxy_manager,
+            profile=cloned,
+            dialog_title=f"Sao chép Profile từ: {orig.name}",
+            parent=self,
+        )
+        if dlg.exec():
+            try:
+                created = self._config_store.add_profile(self._config, dlg.get_profile())
+                self.append_log(
+                    f"Đã sao chép '{orig.name}' -> '{created.name}' "
+                    f"(Proxy: {created.proxy.display_summary()})."
+                )
+                self._refresh_all_ui()
+                self.sidebar.scroll_to_bottom()
+            except MaxProfilesReachedError as exc:
+                QMessageBox.warning(self, "Giới hạn Profile", str(exc))
+            except Exception as exc:
+                self.append_log(f"[Lỗi] Không thể sao chép profile: {exc}")
+                QMessageBox.critical(
+                    self, "Lỗi sao chép Profile", f"Không thể lưu profile sao chép:\n{exc}"
+                )
 
     def open_edit_profile_dialog(self, profile_id: str) -> None:
         prof = self._find_profile(profile_id)
@@ -356,20 +420,24 @@ class MainWindow(QMainWindow):
             return
         dlg = ProfileDialog(self._proxy_manager, profile=prof, parent=self)
         if dlg.exec():
-            updated = dlg.get_profile()
-            self._config_store.update_profile(self._config, updated)
-            self._browser_manager.hot_update_proxy(updated)
-            tab = self._tabs_by_profile.get(updated.id)
-            if tab is not None:
-                tab.update_profile_info(updated)
-                idx = self.tab_widget.indexOf(tab)
-                if idx >= 0:
-                    self.tab_widget.setTabText(idx, self._tab_title_for(updated))
-                    self.tab_widget.setTabIcon(idx, get_dot_icon(updated.color_tag))
-            self.append_log(
-                f"Đã cập nhật profile '{updated.name}' (Proxy: {updated.proxy.display_summary()})."
-            )
-            self._refresh_all_ui()
+            try:
+                updated = dlg.get_profile()
+                self._config_store.update_profile(self._config, updated)
+                self._browser_manager.hot_update_proxy(updated)
+                tab = self._tabs_by_profile.get(updated.id)
+                if tab is not None:
+                    tab.update_profile_info(updated)
+                    idx = self.tab_widget.indexOf(tab)
+                    if idx >= 0:
+                        self.tab_widget.setTabText(idx, self._tab_title_for(updated))
+                        self.tab_widget.setTabIcon(idx, get_dot_icon(updated.color_tag))
+                self.append_log(
+                    f"Đã cập nhật profile '{updated.name}' (Proxy: {updated.proxy.display_summary()})."
+                )
+                self._refresh_all_ui()
+            except Exception as exc:
+                self.append_log(f"[Lỗi] Không thể cập nhật profile: {exc}")
+                QMessageBox.critical(self, "Lỗi cập nhật Profile", str(exc))
 
     def delete_profile(self, profile_id: str) -> None:
         prof = self._find_profile(profile_id)
@@ -386,19 +454,31 @@ class MainWindow(QMainWindow):
             f"Bạn có chắc muốn xóa profile '{prof.name}' khỏi danh sách?",
         )
         if reply == QMessageBox.StandardButton.Yes:
-            self._config_store.delete_profile(self._config, profile_id)
-            self.append_log(f"Đã xóa profile '{prof.name}'.")
-            self._refresh_all_ui()
+            try:
+                self._config_store.delete_profile(self._config, profile_id)
+                self.append_log(f"Đã xóa profile '{prof.name}'.")
+                self._refresh_all_ui()
+            except Exception as exc:
+                self.append_log(f"[Lỗi] Không thể xóa profile: {exc}")
+                QMessageBox.critical(self, "Lỗi xóa Profile", str(exc))
 
     # --- Settings ---
 
     def open_settings_dialog(self) -> None:
         dlg = SettingsDialog(self._config, self._config_store.data_dir, parent=self)
         if dlg.exec():
-            self._config = dlg.get_config()
-            self._config_store.save(self._config)
-            self.append_log("Đã lưu cấu hình Chrome & Private GitHub Extension.")
-            self._refresh_all_ui()
+            try:
+                new_cfg = dlg.get_config()
+                self._config.chrome_binary_path = new_cfg.chrome_binary_path
+                self._config.extension_load_mode = new_cfg.extension_load_mode
+                self._config.embed_browsers = new_cfg.embed_browsers
+                self._config.extension = new_cfg.extension
+                self._config_store.save(self._config)
+                self.append_log("Đã lưu cấu hình Chrome & Private GitHub Extension.")
+                self._refresh_all_ui()
+            except Exception as exc:
+                self.append_log(f"[Lỗi] Không thể lưu cài đặt: {exc}")
+                QMessageBox.critical(self, "Lỗi lưu Cài đặt", str(exc))
 
     # --- Browser Lifecycle & Tab Embedding ---
 
@@ -431,6 +511,11 @@ class MainWindow(QMainWindow):
         self._tabs_by_profile[prof.id] = tab
         idx = self.tab_widget.addTab(
             tab, get_dot_icon(prof.color_tag), self._tab_title_for(prof)
+        )
+        self.tab_widget.tabBar().setTabButton(
+            idx,
+            self.tab_widget.tabBar().ButtonPosition.RightSide,
+            self._make_tab_close_button(prof.id),
         )
         self.tab_widget.setCurrentIndex(idx)
 

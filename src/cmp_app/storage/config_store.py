@@ -1,4 +1,4 @@
-"""Persistent JSON configuration store with encrypted secrets and 10-profile cap."""
+"""Persistent JSON configuration store with encrypted secrets, Windows-safe saves, and 10-profile cap."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import copy
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 
 from cmp_app.constants import (
@@ -24,7 +25,7 @@ class MaxProfilesReachedError(ValueError):
 
 
 class ConfigStore:
-    """Loads, validates, and atomically persists AppConfig."""
+    """Loads, validates, and reliably persists AppConfig on Windows & Linux."""
 
     def __init__(self, data_dir: Path | None = None) -> None:
         self.data_dir = (data_dir or get_app_data_dir()).resolve()
@@ -42,7 +43,6 @@ class ConfigStore:
         if not self.config_path.exists():
             cfg = AppConfig()
             cfg.extension.shared_dir = str(get_default_shared_extension_dir(self.data_dir))
-            # Create one initial ready-to-use profile on first run
             cfg.profiles = [
                 ProfileConfig(
                     name="Profile 1",
@@ -82,33 +82,81 @@ class ConfigStore:
 
         serialized = json.dumps(payload, indent=2, ensure_ascii=False)
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        fd, tmp_path = tempfile.mkstemp(prefix=".config_", suffix=".tmp", dir=str(self.data_dir))
+        self._atomic_write_text(self.config_path, serialized)
+
+    @staticmethod
+    def _atomic_write_text(target: Path, content: str) -> None:
+        """Write file atomically with Windows AV/Defender retry and direct-write fallback."""
+        fd, tmp_path = tempfile.mkstemp(prefix=".config_", suffix=".tmp", dir=str(target.parent))
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(serialized)
-            os.replace(tmp_path, self.config_path)
-        except Exception:
+                fh.write(content)
+                fh.flush()
+                try:
+                    os.fsync(fh.fileno())
+                except OSError:
+                    pass
+
+            last_err: OSError | None = None
+            for attempt in range(8):
+                try:
+                    os.replace(tmp_path, target)
+                    return
+                except PermissionError as exc:
+                    last_err = exc
+                    time.sleep(0.025 * (attempt + 1))
+                except OSError as exc:
+                    last_err = exc
+                    time.sleep(0.025 * (attempt + 1))
+
+            # Fallback if Windows AV holds a transient rename lock on target
             try:
-                os.unlink(tmp_path)
+                with open(target, "w", encoding="utf-8") as fh:
+                    fh.write(content)
+                    fh.flush()
+                return
             except OSError:
-                pass
-            raise
+                if last_err is not None:
+                    raise last_err
+                raise
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
 
     def add_profile(self, config: AppConfig, profile: ProfileConfig) -> ProfileConfig:
         if len(config.profiles) >= MAX_PROFILES:
             raise MaxProfilesReachedError(f"Đã đạt giới hạn tối đa {MAX_PROFILES} profile.")
         config.profiles.append(profile)
-        self.save(config)
+        try:
+            self.save(config)
+        except Exception:
+            # Roll back in-memory mutation if disk write fails
+            if config.profiles and config.profiles[-1] is profile:
+                config.profiles.pop()
+            raise
         return profile
 
     def update_profile(self, config: AppConfig, updated: ProfileConfig) -> None:
         for idx, existing in enumerate(config.profiles):
             if existing.id == updated.id:
+                previous = config.profiles[idx]
                 config.profiles[idx] = updated
-                self.save(config)
+                try:
+                    self.save(config)
+                except Exception:
+                    config.profiles[idx] = previous
+                    raise
                 return
         raise KeyError(f"Không tìm thấy profile với id={updated.id}")
 
     def delete_profile(self, config: AppConfig, profile_id: str) -> None:
+        previous = list(config.profiles)
         config.profiles = [p for p in config.profiles if p.id != profile_id]
-        self.save(config)
+        try:
+            self.save(config)
+        except Exception:
+            config.profiles = previous
+            raise

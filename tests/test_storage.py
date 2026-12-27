@@ -56,3 +56,20 @@ def test_max_profiles_cap_enforced(tmp_path: Path) -> None:
     assert len(cfg.profiles) == MAX_PROFILES - 1
     store.add_profile(cfg, ProfileConfig(name="Profile 10 Replacement"))
     assert len(cfg.profiles) == MAX_PROFILES
+
+
+def test_save_fallback_when_os_replace_raises_permission_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+    cfg = store.load()
+
+    def _always_denied(_src, _dst):
+        raise PermissionError("Simulated Windows Defender lock")
+
+    monkeypatch.setattr("os.replace", _always_denied)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+
+    store.add_profile(cfg, ProfileConfig(name="Profile Saved Via Fallback"))
+    reloaded = store.load()
+    assert [p.name for p in reloaded.profiles] == ["Profile 1", "Profile Saved Via Fallback"]

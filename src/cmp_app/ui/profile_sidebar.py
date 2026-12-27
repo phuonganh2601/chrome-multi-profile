@@ -1,8 +1,8 @@
-"""Left sidebar managing up to 10 Chrome profiles with per-profile status and crisp SVG actions."""
+"""Left sidebar managing up to 10 Chrome profiles with per-profile status, duplicate, and SVG actions."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -39,13 +39,22 @@ class ProfileCardWidget(QFrame):
     start_or_focus_clicked = Signal(str)
     stop_clicked = Signal(str)
     reload_ext_clicked = Signal(str)
+    duplicate_clicked = Signal(str)
     edit_clicked = Signal(str)
     delete_clicked = Signal(str)
 
-    def __init__(self, profile: ProfileConfig, status: ProfileStatus, parent=None) -> None:
+    def __init__(
+        self,
+        profile: ProfileConfig,
+        status: ProfileStatus,
+        *,
+        can_duplicate: bool = True,
+        parent=None,
+    ) -> None:
         super().__init__(parent)
         self.profile = profile
         self.status = status
+        self._can_duplicate = can_duplicate
         self.setProperty("role", "card")
         self._build_ui()
 
@@ -118,6 +127,17 @@ class ProfileCardWidget(QFrame):
         reload_btn.clicked.connect(lambda: self.reload_ext_clicked.emit(self.profile.id))
         btns.addWidget(reload_btn)
 
+        dup_btn = self._make_icon_button(
+            "copy",
+            "Sao chép Profile để sửa nhanh"
+            if self._can_duplicate
+            else f"Đã đạt giới hạn tối đa {MAX_PROFILES} profile",
+            color="#F8FAFC" if self._can_duplicate else "#64748B",
+        )
+        dup_btn.setEnabled(self._can_duplicate)
+        dup_btn.clicked.connect(lambda: self.duplicate_clicked.emit(self.profile.id))
+        btns.addWidget(dup_btn)
+
         edit_btn = self._make_icon_button("sliders", "Chỉnh sửa Profile / Proxy")
         edit_btn.clicked.connect(lambda: self.edit_clicked.emit(self.profile.id))
         btns.addWidget(edit_btn)
@@ -143,13 +163,14 @@ class ProfileSidebar(QWidget):
     start_or_focus_profile = Signal(str)
     stop_profile = Signal(str)
     reload_profile_extension = Signal(str)
+    duplicate_profile = Signal(str)
     edit_profile = Signal(str)
     delete_profile = Signal(str)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setMinimumWidth(260)
-        self.setMaximumWidth(330)
+        self.setMinimumWidth(286)
+        self.setMaximumWidth(360)
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -167,13 +188,13 @@ class ProfileSidebar(QWidget):
         self.add_btn.setIconSize(QSize(14, 14))
         self.add_btn.setFixedSize(84, 30)
         self.add_btn.setProperty("variant", "primary")
-        self.add_btn.clicked.connect(self.add_profile_clicked.emit)
+        self.add_btn.clicked.connect(lambda _checked=False: self.add_profile_clicked.emit())
         header.addWidget(self.add_btn)
         root.addLayout(header)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll_area = QScrollArea()
+        self._scroll_area.setWidgetResizable(True)
+        self._scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         self._list_container = QWidget()
         self._list_layout = QVBoxLayout(self._list_container)
@@ -181,31 +202,49 @@ class ProfileSidebar(QWidget):
         self._list_layout.setSpacing(8)
         self._list_layout.addStretch()
 
-        scroll.setWidget(self._list_container)
-        root.addWidget(scroll, 1)
+        self._scroll_area.setWidget(self._list_container)
+        root.addWidget(self._scroll_area, 1)
+
+    def scroll_to_bottom(self) -> None:
+        """Ensure newly added or duplicated profile cards are scrolled into view."""
+
+        def _scroll() -> None:
+            bar = self._scroll_area.verticalScrollBar()
+            bar.setValue(bar.maximum())
+
+        QTimer.singleShot(0, _scroll)
 
     def refresh(
         self, profiles: list[ProfileConfig], statuses: dict[str, ProfileStatus]
     ) -> None:
+        can_add_more = len(profiles) < MAX_PROFILES
         self.count_label.setText(f"Profiles ({len(profiles)} / {MAX_PROFILES})")
-        self.add_btn.setEnabled(len(profiles) < MAX_PROFILES)
-        if len(profiles) >= MAX_PROFILES:
+        self.add_btn.setEnabled(can_add_more)
+        if not can_add_more:
             self.add_btn.setToolTip(f"Đã đạt giới hạn tối đa {MAX_PROFILES} profile.")
         else:
             self.add_btn.setToolTip("Thêm Chrome Profile mới")
 
+        # Detach old cards immediately so QScrollArea recalculates cleanly on Windows
         while self._list_layout.count() > 1:
             item = self._list_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                widget.hide()
+                widget.setParent(None)
                 widget.deleteLater()
 
         for prof in profiles:
             st = statuses.get(prof.id, ProfileStatus.STOPPED)
-            card = ProfileCardWidget(prof, st)
+            card = ProfileCardWidget(prof, st, can_duplicate=can_add_more)
             card.start_or_focus_clicked.connect(self.start_or_focus_profile.emit)
             card.stop_clicked.connect(self.stop_profile.emit)
             card.reload_ext_clicked.connect(self.reload_profile_extension.emit)
+            card.duplicate_clicked.connect(self.duplicate_profile.emit)
             card.edit_clicked.connect(self.edit_profile.emit)
             card.delete_clicked.connect(self.delete_profile.emit)
             self._list_layout.insertWidget(self._list_layout.count() - 1, card)
+
+        self._list_layout.activate()
+        self._list_container.adjustSize()
+        self._list_container.updateGeometry()

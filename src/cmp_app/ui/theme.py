@@ -85,6 +85,19 @@ QPushButton[iconOnly="true"] {
     padding: 0px;
 }
 
+QPushButton[tabClose="true"] {
+    background-color: transparent;
+    border: none;
+    border-radius: 4px;
+    padding: 0px;
+}
+QPushButton[tabClose="true"]:hover {
+    background-color: #DC2626;
+}
+QPushButton[tabClose="true"]:pressed {
+    background-color: #B91C1C;
+}
+
 QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextEdit {
     background-color: #1E293B;
     color: #F1F5F9;
@@ -125,7 +138,7 @@ QTabBar::tab {
     border-bottom: none;
     border-top-left-radius: 6px;
     border-top-right-radius: 6px;
-    padding: 7px 14px;
+    padding: 7px 12px;
     margin-right: 3px;
     font-weight: 500;
 }

@@ -25,8 +25,29 @@ def configure_platform_before_qt() -> None:
                 os.environ["QT_QPA_PLATFORM"] = "xcb"
 
 
+def _install_error_logger() -> None:
+    import traceback
+    from datetime import datetime
+    from cmp_app.constants import get_app_data_dir
+
+    orig_hook = sys.excepthook
+
+    def _hook(exc_type, exc_value, exc_tb) -> None:
+        try:
+            log_file = get_app_data_dir() / "app_errors.log"
+            with open(log_file, "a", encoding="utf-8") as fh:
+                fh.write(f"\n--- {datetime.now().isoformat()} ---\n")
+                traceback.print_exception(exc_type, exc_value, exc_tb, file=fh)
+        except Exception:
+            pass
+        orig_hook(exc_type, exc_value, exc_tb)
+
+    sys.excepthook = _hook
+
+
 def main() -> int:
     configure_platform_before_qt()
+    _install_error_logger()
 
     from PySide6.QtWidgets import QApplication
 

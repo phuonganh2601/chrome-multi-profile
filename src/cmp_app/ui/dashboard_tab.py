@@ -100,27 +100,27 @@ class DashboardTab(QWidget):
             return b
 
         btn_pull = _btn("Pull GitHub && Reload All", "git_pull", "primary")
-        btn_pull.clicked.connect(self.pull_and_reload_clicked.emit)
+        btn_pull.clicked.connect(lambda _=False: self.pull_and_reload_clicked.emit())
         actions_grid.addWidget(btn_pull, 0, 0)
 
         btn_reload = _btn("Reload All Extensions", "refresh")
-        btn_reload.clicked.connect(self.reload_all_clicked.emit)
+        btn_reload.clicked.connect(lambda _=False: self.reload_all_clicked.emit())
         actions_grid.addWidget(btn_reload, 0, 1)
 
         btn_start_all = _btn("Mở tất cả Profile", "play", "success")
-        btn_start_all.clicked.connect(self.start_all_clicked.emit)
+        btn_start_all.clicked.connect(lambda _=False: self.start_all_clicked.emit())
         actions_grid.addWidget(btn_start_all, 0, 2)
 
         btn_stop_all = _btn("Đóng tất cả", "stop", "danger")
-        btn_stop_all.clicked.connect(self.stop_all_clicked.emit)
+        btn_stop_all.clicked.connect(lambda _=False: self.stop_all_clicked.emit())
         actions_grid.addWidget(btn_stop_all, 1, 0)
 
         btn_add = _btn("Thêm Profile", "plus")
-        btn_add.clicked.connect(self.add_profile_clicked.emit)
+        btn_add.clicked.connect(lambda _=False: self.add_profile_clicked.emit())
         actions_grid.addWidget(btn_add, 1, 1)
 
         btn_settings = _btn("Cài đặt GitHub && Chrome", "settings")
-        btn_settings.clicked.connect(self.open_settings_clicked.emit)
+        btn_settings.clicked.connect(lambda _=False: self.open_settings_clicked.emit())
         actions_grid.addWidget(btn_settings, 1, 2)
 
         ac_layout.addLayout(actions_grid)

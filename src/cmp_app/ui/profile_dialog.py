@@ -44,6 +44,7 @@ class ProfileDialog(QDialog):
         profile: ProfileConfig | None = None,
         default_name: str = "Profile 1",
         default_color: str = PROFILE_COLORS[0],
+        dialog_title: str = "",
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -56,9 +57,14 @@ class ProfileDialog(QDialog):
         )
         self._test_worker: FunctionWorker | None = None
 
-        self.setWindowTitle(
-            f"Cấu hình Profile: {self._profile.name}" if self._is_edit else "Thêm Chrome Profile mới"
-        )
+        if dialog_title:
+            self.setWindowTitle(dialog_title)
+        else:
+            self.setWindowTitle(
+                f"Cấu hình Profile: {self._profile.name}"
+                if self._is_edit
+                else "Thêm Chrome Profile mới"
+            )
         self.setMinimumWidth(540)
         self._build_ui()
         self._populate()
@@ -109,6 +115,7 @@ class ProfileDialog(QDialog):
             "Dán nhanh: socks5://user:pass@1.2.3.4:1080 | ssh://user:pass@1.2.3.4:22 | host:port:user:pass"
         )
         self.parse_btn = QPushButton("Phân tích")
+        self.parse_btn.setAutoDefault(False)
         self.parse_btn.setFixedSize(112, 32)
         self.parse_btn.clicked.connect(self._on_quick_parse)
         paste_row.addWidget(self.quick_paste_edit, 1)
@@ -144,6 +151,7 @@ class ProfileDialog(QDialog):
         self.pass_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.pass_edit.setPlaceholderText("Password (được mã hóa khi lưu)")
         self.toggle_pass_btn = QPushButton("Hiện")
+        self.toggle_pass_btn.setAutoDefault(False)
         self.toggle_pass_btn.setFixedSize(112, 32)
         self.toggle_pass_btn.clicked.connect(self._toggle_password_visibility)
         pass_row.addWidget(self.pass_edit, 1)
@@ -154,6 +162,7 @@ class ProfileDialog(QDialog):
         self.ssh_key_edit = QLineEdit()
         self.ssh_key_edit.setPlaceholderText("Tùy chọn: đường dẫn SSH Private Key (cho SSH)")
         self.ssh_key_btn = QPushButton("Chọn file...")
+        self.ssh_key_btn.setAutoDefault(False)
         self.ssh_key_btn.setFixedSize(112, 32)
         self.ssh_key_btn.clicked.connect(self._browse_ssh_key)
         key_row.addWidget(self.ssh_key_edit, 1)
@@ -170,6 +179,7 @@ class ProfileDialog(QDialog):
 
         self.test_btn.setIcon(get_icon("activity", size=15))
         self.test_btn.setIconSize(QSize(15, 15))
+        self.test_btn.setAutoDefault(False)
         self.test_btn.setFixedHeight(34)
         self.test_btn.clicked.connect(self._on_test_proxy)
         self.test_result_label = QLabel("")
@@ -185,9 +195,11 @@ class ProfileDialog(QDialog):
         footer = QHBoxLayout()
         footer.addStretch()
         cancel_btn = QPushButton("Hủy")
+        cancel_btn.setAutoDefault(False)
         cancel_btn.setFixedSize(118, 34)
         cancel_btn.clicked.connect(self.reject)
         save_btn = QPushButton("Lưu Profile")
+        save_btn.setDefault(True)
         save_btn.setFixedSize(118, 34)
         save_btn.setProperty("variant", "primary")
         save_btn.clicked.connect(self._on_save)
@@ -205,10 +217,19 @@ class ProfileDialog(QDialog):
             self.color_combo.setCurrentIndex(idx)
 
         proxy = self._profile.proxy
-        self.proxy_enabled_chk.setChecked(proxy.enabled and proxy.proxy_type != ProxyType.DIRECT)
-        type_idx = self.type_combo.findData(proxy.proxy_type)
-        if type_idx >= 0:
-            self.type_combo.setCurrentIndex(type_idx)
+        self.proxy_enabled_chk.blockSignals(True)
+        self.type_combo.blockSignals(True)
+        try:
+            self.proxy_enabled_chk.setChecked(
+                proxy.enabled and proxy.proxy_type != ProxyType.DIRECT
+            )
+            type_idx = self.type_combo.findData(proxy.proxy_type)
+            if type_idx >= 0:
+                self.type_combo.setCurrentIndex(type_idx)
+        finally:
+            self.proxy_enabled_chk.blockSignals(False)
+            self.type_combo.blockSignals(False)
+
         self.host_edit.setText(proxy.host)
         self.port_spin.setValue(proxy.port)
         self.user_edit.setText(proxy.username)
@@ -353,6 +374,16 @@ class ProfileDialog(QDialog):
         self._profile.extra_args = self.extra_args_edit.text().strip()
         self._profile.proxy = proxy
         self.accept()
+
+    def done(self, result: int) -> None:
+        if self._test_worker is not None and self._test_worker.isRunning():
+            try:
+                self._test_worker.finished_ok.disconnect()
+                self._test_worker.failed.disconnect()
+            except Exception:
+                pass
+            self._test_worker.setParent(None)
+        super().done(result)
 
     def get_profile(self) -> ProfileConfig:
         return self._profile
