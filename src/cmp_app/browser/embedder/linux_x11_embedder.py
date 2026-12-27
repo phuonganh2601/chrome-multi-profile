@@ -133,6 +133,36 @@ class LinuxX11WindowEmbedder(WindowEmbedder):
         except Exception:
             return ""
 
+    def _set_wm_hidden_state(self, browser_win: Any, hidden: bool) -> None:
+        """Toggle _NET_WM_STATE_HIDDEN on a reparented X11 Chrome window.
+
+        Because reparented child windows are no longer managed by the desktop WM,
+        calling XUnmapWindow alone leaves _NET_WM_STATE empty and Chromium's
+        X11Window::IsMinimized() stays False (keeping hidden tabs rendering at 60fps).
+        Setting/clearing _NET_WM_STATE_HIDDEN triggers PropertyNotify -> WasHidden/WasShown,
+        identical to minimizing a regular Chrome window on Ubuntu.
+        """
+        try:
+            from Xlib import Xatom  # type: ignore[import-untyped]
+
+            net_wm_state = self._display.intern_atom("_NET_WM_STATE")
+            hidden_atom = self._display.intern_atom("_NET_WM_STATE_HIDDEN")
+
+            existing: list[int] = []
+            prop = browser_win.get_full_property(net_wm_state, Xatom.ATOM)
+            if prop and prop.value:
+                existing = [int(a) for a in prop.value if int(a) != int(hidden_atom)]
+
+            if hidden:
+                existing.append(int(hidden_atom))
+                browser_win.change_property(net_wm_state, Xatom.ATOM, 32, existing)
+            elif existing:
+                browser_win.change_property(net_wm_state, Xatom.ATOM, 32, existing)
+            else:
+                browser_win.delete_property(net_wm_state)
+        except Exception:
+            pass
+
     def embed(
         self,
         browser_win_id: int,
@@ -145,8 +175,6 @@ class LinuxX11WindowEmbedder(WindowEmbedder):
         if not self.is_available() or not self.is_window_alive(browser_win_id):
             return False
         try:
-            from Xlib import X  # type: ignore[import-untyped]
-
             crop = max(0, int(top_crop))
             self._top_crops[browser_win_id] = crop
 
@@ -164,10 +192,12 @@ class LinuxX11WindowEmbedder(WindowEmbedder):
                 border_width=0,
             )
             if visible:
+                self._set_wm_hidden_state(browser_win, False)
                 browser_win.map()
+            else:
+                self._set_wm_hidden_state(browser_win, True)
             self._display.flush()
             self._display.sync()
-            _ = X  # keep import clean
             return True
         except Exception:
             return False
@@ -198,9 +228,11 @@ class LinuxX11WindowEmbedder(WindowEmbedder):
         try:
             browser_win = self._display.create_resource_object("window", browser_win_id)
             if visible:
+                self._set_wm_hidden_state(browser_win, False)
                 browser_win.map()
             else:
                 browser_win.unmap()
+                self._set_wm_hidden_state(browser_win, True)
             self._display.flush()
         except Exception:
             pass
@@ -228,6 +260,7 @@ class LinuxX11WindowEmbedder(WindowEmbedder):
             self._display.sync()
             browser_win.reparent(root, 100, 100)
             browser_win.configure(x=100, y=100, width=1200, height=800)
+            self._set_wm_hidden_state(browser_win, False)
             browser_win.map()
             self._display.flush()
             self._display.sync()

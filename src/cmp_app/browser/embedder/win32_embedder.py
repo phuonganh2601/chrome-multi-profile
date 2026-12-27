@@ -28,6 +28,8 @@ WS_DLGFRAME = 0x00400000
 WS_MINIMIZE = 0x20000000
 WS_MAXIMIZE = 0x01000000
 
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 SWP_FRAMECHANGED = 0x0020
@@ -197,10 +199,10 @@ class Win32WindowEmbedder(WindowEmbedder):
                 self._saved_styles[browser_win_id] = (orig_style, orig_ex)
 
             self.prepare_clip_container(container_win_id)
-            self._ensure_frameless_child_style(browser_win_id, force_visible=visible)
+            self._ensure_frameless_child_style(browser_win_id)
             user32.SetParent(browser_win_id, container_win_id)
             # Re-verify style after SetParent because Windows/Chrome can mutate style during reparent
-            self._ensure_frameless_child_style(browser_win_id, force_visible=visible)
+            self._ensure_frameless_child_style(browser_win_id)
 
             detected = self.detect_top_inset(browser_win_id)
             crop = max(0, int(detected if detected > 0 else top_crop))
@@ -217,8 +219,7 @@ class Win32WindowEmbedder(WindowEmbedder):
                 max(1, int(height) + crop),
                 pos_flags,
             )
-            if not visible:
-                user32.ShowWindow(browser_win_id, SW_HIDE)
+            user32.ShowWindow(browser_win_id, SW_SHOW if visible else SW_HIDE)
             return True
         except Exception:
             return False
@@ -256,9 +257,35 @@ class Win32WindowEmbedder(WindowEmbedder):
     def set_visible(self, browser_win_id: int, visible: bool) -> None:
         if not self.is_available() or not self.is_window_alive(browser_win_id):
             return
+        user32 = self._user32
         if visible:
-            self._ensure_frameless_child_style(browser_win_id, force_visible=True)
-        self._user32.ShowWindow(browser_win_id, SW_SHOW if visible else SW_HIDE)
+            # Keep WS_VISIBLE untouched during style cleanup so ShowWindow(SW_SHOW)
+            # fires WM_SHOWWINDOW(TRUE) and Chromium calls WasShown().
+            self._ensure_frameless_child_style(browser_win_id)
+            user32.ShowWindow(browser_win_id, SW_SHOW)
+            user32.SetWindowPos(
+                browser_win_id,
+                0,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+        else:
+            # Fire both WM_SHOWWINDOW(FALSE) and WM_WINDOWPOSCHANGED(SWP_HIDEWINDOW)
+            # so Chromium's DesktopWindowTreeHostWin::HandleVisibilityChanged(false)
+            # marks WebContents HIDDEN and stops 60fps rendering on hidden tabs.
+            user32.ShowWindow(browser_win_id, SW_HIDE)
+            user32.SetWindowPos(
+                browser_win_id,
+                0,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW,
+            )
 
     def focus(self, browser_win_id: int) -> None:
         if not self.is_available() or not self.is_window_alive(browser_win_id):

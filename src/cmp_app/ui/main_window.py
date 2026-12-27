@@ -160,6 +160,7 @@ class MainWindow(QMainWindow):
         self._is_portrait: bool = True
         self._log_visible: bool = False
         self._home_active: bool = True
+        self._app_minimized: bool = False
         self._tick_counter: int = 0
         self._manual_drag_offset: QPoint | None = None
 
@@ -301,11 +302,23 @@ class MainWindow(QMainWindow):
         else:
             self.unsetCursor()
 
+    def _on_window_state_changed(self) -> None:
+        self._sync_window_chrome_state()
+        now_minimized = self.isMinimized()
+        if now_minimized == self._app_minimized:
+            return
+        self._app_minimized = now_minimized
+        if now_minimized:
+            for tab in self._tabs_by_profile.values():
+                tab.set_tab_active(False)
+        else:
+            self._sync_browser_stage_layout(focus_profile_id=self._current_profile_id())
+
     def event(self, ev: QEvent) -> bool:
         if ev.type() == QEvent.Type.HoverMove:
             self._update_resize_cursor(ev.position().toPoint())  # type: ignore[attr-defined]
         elif ev.type() == QEvent.Type.WindowStateChange:
-            QTimer.singleShot(0, self._sync_window_chrome_state)
+            QTimer.singleShot(0, self._on_window_state_changed)
         return super().event(ev)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
@@ -753,6 +766,11 @@ class MainWindow(QMainWindow):
                 tab.set_tab_active(False)
             self._refresh_tab_highlights("")
             self._sync_portrait_dropdown()
+            return
+
+        if self._app_minimized:
+            for tab in self._tabs_by_profile.values():
+                tab.set_tab_active(False)
             return
 
         if self._embedder.is_available():
