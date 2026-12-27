@@ -49,6 +49,13 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - name: Install XCB helper libs for Linux bundle
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxkbcommon0 libxkbcommon-x11-0
       - name: Build on Linux
         if: runner.os == 'Linux'
         run: bash scripts/build_linux.sh

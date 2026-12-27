@@ -313,14 +313,26 @@ class SettingsDialog(QDialog):
             self.chrome_path_edit.setText(path)
 
     def _browse_shared_dir(self) -> None:
+        import sys
+
+        opts = QFileDialog.Option.ShowDirsOnly
+        if sys.platform.startswith("linux"):
+            opts |= QFileDialog.Option.DontUseNativeDialog
         folder = QFileDialog.getExistingDirectory(
-            self, "Chọn thư mục Extension dùng chung", self.shared_dir_edit.text()
+            self, "Chọn thư mục Extension dùng chung", self.shared_dir_edit.text(), opts
         )
         if folder:
             self.shared_dir_edit.setText(folder)
 
     def _browse_chrome_binary(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Chọn file thực thi Chrome / Chromium", "")
+        import sys
+
+        opts = QFileDialog.Option(0)
+        if sys.platform.startswith("linux"):
+            opts |= QFileDialog.Option.DontUseNativeDialog
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Chọn file thực thi Chrome / Chromium", "", options=opts
+        )
         if path:
             self.chrome_path_edit.setText(path)
 

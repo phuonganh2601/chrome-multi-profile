@@ -15,6 +15,18 @@ fi
 .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/pyinstaller --noconfirm --clean packaging/chrome_multi_profile.spec
 
+# Verify GLib/GTK are NOT shadowed inside the bundle (prevents GVFS ABI crashes on newer Ubuntu)
+if find dist/ChromeMultiProfile -maxdepth 4 \( -name 'libglib-2.0.so*' -o -name 'libqgtk3.so' \) | grep -q .; then
+  echo "ERROR: libglib-2.0 or libqgtk3 was unexpectedly bundled!"
+  exit 1
+fi
+if [ -e /lib/x86_64-linux-gnu/libxcb-cursor.so.0 ] || [ -e /usr/lib/x86_64-linux-gnu/libxcb-cursor.so.0 ]; then
+  if [ ! -e dist/ChromeMultiProfile/_internal/libxcb-cursor.so.0 ]; then
+    echo "ERROR: libxcb-cursor.so.0 was not bundled into _internal/!"
+    exit 1
+  fi
+fi
+
 echo ""
 echo "Build complete: dist/ChromeMultiProfile/ChromeMultiProfile"
 

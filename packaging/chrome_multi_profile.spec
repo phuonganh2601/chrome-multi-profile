@@ -1,6 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 """Cross-platform PyInstaller spec for Chrome Multi-Profile Manager (Windows & Ubuntu)."""
 
+import os
 import sys
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_submodules
@@ -16,8 +17,37 @@ hiddenimports = [
     "websocket",
     "PySide6.QtSvg",
 ]
+extra_binaries = []
+
 if sys.platform.startswith("linux"):
     hiddenimports.extend(["Xlib", "Xlib.display", "Xlib.X"])
+
+    # Bundle small, ABI-stable XCB utility libraries needed by Qt 6.5+ libqxcb.so
+    # so the Linux archive runs out-of-the-box on clean Ubuntu VPS installs.
+    _XCB_HELPER_SONAMES = (
+        "libxcb-cursor.so.0",
+        "libxcb-icccm.so.4",
+        "libxcb-util.so.1",
+        "libxcb-image.so.0",
+        "libxcb-keysyms.so.1",
+        "libxcb-render-util.so.0",
+        "libxcb-shape.so.0",
+        "libxcb-xinerama.so.0",
+        "libxkbcommon.so.0",
+        "libxkbcommon-x11.so.0",
+    )
+    _LIB_SEARCH_DIRS = (
+        Path("/lib/x86_64-linux-gnu"),
+        Path("/usr/lib/x86_64-linux-gnu"),
+        Path("/usr/lib64"),
+        Path("/usr/lib"),
+    )
+    for soname in _XCB_HELPER_SONAMES:
+        for d in _LIB_SEARCH_DIRS:
+            candidate = d / soname
+            if candidate.exists():
+                extra_binaries.append((str(candidate), "."))
+                break
 
 # Exclude heavy unused Qt addons (we embed real Chrome instead of QtWebEngine)
 excludes = [
@@ -47,7 +77,7 @@ excludes = [
 a = Analysis(
     [str(ROOT / "main.py")],
     pathex=[str(ROOT / "src")],
-    binaries=[],
+    binaries=extra_binaries,
     datas=[(str(ASSETS_DIR), "cmp_app/assets")],
     hiddenimports=hiddenimports,
     hookspath=[],
@@ -56,6 +86,36 @@ a = Analysis(
     excludes=excludes,
     noarchive=False,
 )
+
+if sys.platform.startswith("linux"):
+    # Exclude host-ABI-sensitive GLib/GIO/GTK libraries and GTK3/Portal Qt platformthemes:
+    # bundling Ubuntu 24.04's libglib-2.0.so.0 (2.80) breaks newer Ubuntu hosts (24.10+/25.04+)
+    # whose system GVFS/GIO modules expect GLib 2.82+ symbols (e.g. g_variant_builder_init_static).
+    _LINUX_EXCLUDED_PREFIXES = (
+        "libglib-2.0.so",
+        "libgio-2.0.so",
+        "libgobject-2.0.so",
+        "libgmodule-2.0.so",
+        "libgthread-2.0.so",
+        "libgtk-3.so",
+        "libgdk-3.so",
+        "libgdk_pixbuf",
+        "libpango",
+        "libcairo",
+        "libatk",
+        "libqgtk3.so",
+        "libqxdgdesktopportal.so",
+    )
+
+    def _keep_linux_binary(entry) -> bool:
+        dest_name = os.path.basename(entry[0])
+        src_name = os.path.basename(entry[1])
+        return not (
+            dest_name.startswith(_LINUX_EXCLUDED_PREFIXES)
+            or src_name.startswith(_LINUX_EXCLUDED_PREFIXES)
+        )
+
+    a.binaries = [b for b in a.binaries if _keep_linux_binary(b)]
 
 pyz = PYZ(a.pure)
 

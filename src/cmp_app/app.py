@@ -18,11 +18,15 @@ def configure_platform_before_qt() -> None:
             )
         except Exception:
             pass
-    elif sys.platform.startswith("linux") and not os.environ.get("QT_QPA_PLATFORM"):
-        session_type = os.environ.get("XDG_SESSION_TYPE", "").lower()
-        if session_type == "wayland" or os.environ.get("WAYLAND_DISPLAY"):
-            if os.environ.get("DISPLAY"):
-                os.environ["QT_QPA_PLATFORM"] = "xcb"
+    elif sys.platform.startswith("linux"):
+        # Avoid loading GTK3/GVFS platformtheme (app uses its own Fusion Dark Theme),
+        # preventing GLib/GVFS ABI conflicts across different Ubuntu versions.
+        os.environ["QT_QPA_PLATFORMTHEME"] = ""
+        if not os.environ.get("QT_QPA_PLATFORM"):
+            session_type = os.environ.get("XDG_SESSION_TYPE", "").lower()
+            if session_type == "wayland" or os.environ.get("WAYLAND_DISPLAY"):
+                if os.environ.get("DISPLAY"):
+                    os.environ["QT_QPA_PLATFORM"] = "xcb"
 
 
 def _install_error_logger() -> None:
@@ -49,6 +53,7 @@ def main() -> int:
     configure_platform_before_qt()
     _install_error_logger()
 
+    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
 
     from cmp_app.constants import APP_NAME, APP_TITLE
@@ -56,7 +61,12 @@ def main() -> int:
     from cmp_app.ui.main_window import MainWindow
     from cmp_app.ui.theme import DARK_STYLESHEET
 
+    if sys.platform.startswith("linux"):
+        QApplication.setAttribute(Qt.ApplicationAttribute.AA_DontUseNativeDialogs, True)
+
     app = QApplication(sys.argv)
+    if sys.platform.startswith("linux"):
+        app.setStyle("Fusion")
     app.setApplicationName(APP_NAME)
     app.setApplicationDisplayName(APP_TITLE)
     app.setStyleSheet(DARK_STYLESHEET)

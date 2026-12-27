@@ -293,7 +293,14 @@ class ProfileDialog(QDialog):
             self.toggle_pass_btn.setText("Hiện")
 
     def _browse_ssh_key(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Chọn SSH Private Key", "")
+        import sys
+
+        opts = QFileDialog.Option(0)
+        if sys.platform.startswith("linux"):
+            opts |= QFileDialog.Option.DontUseNativeDialog
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Chọn SSH Private Key", "", options=opts
+        )
         if path:
             self.ssh_key_edit.setText(path)
 
