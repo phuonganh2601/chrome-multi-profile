@@ -187,6 +187,52 @@ QPushButton#PinnedHomeBtn[active="true"] {
     border-bottom: 2px solid #0F172A;
 }
 
+QPushButton#PortraitTabDropdown {
+    background-color: #0F172A;
+    color: #F8FAFC;
+    border: 1px solid #334155;
+    border-radius: 7px;
+    padding: 0px 12px;
+    margin-left: 4px;
+    margin-right: 4px;
+    min-height: 34px;
+    max-height: 34px;
+    font-size: 13px;
+    font-weight: 600;
+    text-align: left;
+}
+QPushButton#PortraitTabDropdown:hover {
+    background-color: #1E293B;
+    border-color: #475569;
+}
+QPushButton#PortraitTabDropdown:pressed {
+    background-color: #283548;
+}
+QPushButton#PortraitTabDropdown[homeActive="true"] {
+    background-color: #162033;
+    color: #CBD5E1;
+    border-color: #334155;
+}
+
+QPushButton#PortraitTabClose {
+    background-color: #0F172A;
+    border: 1px solid #334155;
+    border-radius: 7px;
+    padding: 0px;
+    margin-right: 4px;
+    min-width: 34px;
+    max-width: 34px;
+    min-height: 34px;
+    max-height: 34px;
+}
+QPushButton#PortraitTabClose:hover {
+    background-color: #DC2626;
+    border-color: #EF4444;
+}
+QPushButton#PortraitTabClose:pressed {
+    background-color: #B91C1C;
+}
+
 QTabBar::tab {
     background-color: #1E293B;
     color: #94A3B8;
@@ -218,7 +264,7 @@ QTabBar::tab:hover:!selected {
     color: #E2E8F0;
 }
 QTabBar::scroller {
-    width: 44px;
+    width: 64px;
 }
 QTabBar QToolButton {
     background-color: #1E293B;
@@ -379,6 +425,11 @@ QMenu::separator {
     height: 1px;
     background-color: #334155;
     margin: 4px 8px;
+}
+QMenu#PortraitTabMenu::item {
+    padding: 10px 16px;
+    font-size: 13px;
+    font-weight: 500;
 }
 
 QFrame[role="drawer"] {

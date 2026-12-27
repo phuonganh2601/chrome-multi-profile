@@ -198,7 +198,7 @@ class DashboardTab(QWidget):
         root.addLayout(self._list_layout)
 
         hint = QLabel(
-            "Mẹo: Chuột phải vào tên tab Profile để F5, Reload Ext, Check IP, Đổi Proxy nóng hoặc Tách cửa sổ."
+            "Mẹo: Chế độ Dọc dùng nút Dropdown trên thanh tiêu đề để chuyển tab & thao tác nhanh (F5, Reload Ext, Check IP, Đổi Proxy); chế độ Ngang chuột phải vào tên tab."
         )
         hint.setProperty("role", "muted")
         hint.setWordWrap(True)
@@ -233,13 +233,13 @@ class DashboardTab(QWidget):
         self.sync_feedback_lbl.setText(message)
         self.sync_feedback_lbl.setVisible(True)
 
-    def set_orientation_state(self, is_portrait: bool) -> None:
+    def set_orientation_state(self, is_portrait: bool, portrait_width: int = 700) -> None:
         if is_portrait:
             self.layout_btn.setIcon(get_icon("landscape", size=15))
             self.layout_btn.setToolTip("Chuyển sang chế độ Ngang (mỗi cửa sổ 1/3 màn hình, có cuộn ngang)")
         else:
             self.layout_btn.setIcon(get_icon("portrait", size=15))
-            self.layout_btn.setToolTip("Chuyển về chế độ Dọc (600px tại góc 0,0)")
+            self.layout_btn.setToolTip(f"Chuyển về chế độ Dọc ({portrait_width}px tại góc 0,0)")
 
     def set_log_checked(self, visible: bool) -> None:
         self.log_btn.blockSignals(True)

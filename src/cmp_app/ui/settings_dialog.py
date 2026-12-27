@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -233,29 +234,48 @@ class SettingsDialog(QDialog):
 
         layout.addWidget(bin_group)
 
-        mode_group = QGroupBox("Cơ chế nạp Extension & Nhúng cửa sổ")
+        mode_group = QGroupBox("Cơ chế nạp Extension && Nhúng cửa sổ")
         mode_form = QFormLayout(mode_group)
 
         self.load_mode_combo = QComboBox()
         self.load_mode_combo.addItem(
-            "CDP Pipe — Extensions.loadUnpacked (Khuyến nghị, tương thích Chrome 137+)",
+            "CDP Pipe — Extensions.loadUnpacked (Khuyến nghị, Chrome 137+)",
             ExtensionLoadMode.CDP_PIPE.value,
         )
         self.load_mode_combo.addItem(
-            "Cờ --load-extension + CDP WebSocket (Dành cho Chromium / Chrome for Testing)",
+            "Cờ --load-extension + CDP WebSocket (Chromium / Chrome for Testing)",
             ExtensionLoadMode.LOAD_EXTENSION_FLAG.value,
         )
         mode_form.addRow("Chế độ nạp Extension:", self.load_mode_combo)
 
         self.embed_chk = QCheckBox(
-            "Nhúng trực tiếp cửa sổ Chrome vào Tab của chương trình (Win32 / Ubuntu X11-XWayland)"
+            "Nhúng trực tiếp cửa sổ Chrome vào Tab của chương trình (Win32 / Ubuntu X11)"
         )
-        mode_form.addRow("", self.embed_chk)
+        mode_form.addRow(self.embed_chk)
+
+        self.throttle_hidden_chk = QCheckBox(
+            "Tiết kiệm CPU cho tab đang ẩn (giống thu nhỏ Chrome; bỏ chọn để chạy nền full tốc độ)"
+        )
+        self.throttle_hidden_chk.setToolTip(
+            "Khi bật (khuyên dùng cho VPS): Chrome tự giảm tải vẽ đồ họa & CPU cho các tab đang ẩn.\n"
+            "Khi tắt: bật --disable-background-timer-throttling, --disable-renderer-backgrounding và --disable-backgrounding-occluded-windows."
+        )
+        mode_form.addRow(self.throttle_hidden_chk)
+
+        self.portrait_width_spin = QSpinBox()
+        self.portrait_width_spin.setRange(380, 1600)
+        self.portrait_width_spin.setSingleStep(20)
+        self.portrait_width_spin.setSuffix(" px")
+        self.portrait_width_spin.setFixedWidth(130)
+        self.portrait_width_spin.setToolTip(
+            "Độ rộng mặc định khi khởi động hoặc chuyển về chế độ màn hình dọc (vẫn kéo tăng/giảm tự do được)"
+        )
+        mode_form.addRow("Độ rộng màn hình dọc:", self.portrait_width_spin)
 
         layout.addWidget(mode_group)
 
         # Persistent Data Directory info
-        data_group = QGroupBox("Thư mục lưu cấu hình & dữ liệu Profile (giữ nguyên khi cập nhật app)")
+        data_group = QGroupBox("Thư mục lưu cấu hình && dữ liệu Profile (giữ nguyên khi cập nhật app)")
         data_form = QFormLayout(data_group)
         data_row = QHBoxLayout()
         data_path_edit = QLineEdit(str(self._data_dir))
@@ -296,6 +316,8 @@ class SettingsDialog(QDialog):
         if idx >= 0:
             self.load_mode_combo.setCurrentIndex(idx)
         self.embed_chk.setChecked(self._config.embed_browsers)
+        self.throttle_hidden_chk.setChecked(self._config.throttle_hidden_tabs)
+        self.portrait_width_spin.setValue(self._config.portrait_width)
         self._refresh_ext_preview()
 
     def _populate_detected_browsers(self) -> None:
@@ -478,6 +500,8 @@ class SettingsDialog(QDialog):
             raw_mode if isinstance(raw_mode, ExtensionLoadMode) else ExtensionLoadMode(str(raw_mode))
         )
         self._config.embed_browsers = self.embed_chk.isChecked()
+        self._config.throttle_hidden_tabs = self.throttle_hidden_chk.isChecked()
+        self._config.portrait_width = int(self.portrait_width_spin.value())
         self._config.extension = self._current_ext_config()
         self.accept()
 

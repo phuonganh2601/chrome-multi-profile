@@ -1,4 +1,4 @@
-"""Frameless MainWindow: 42px TabBar, Portrait 600px default, Landscape 1/3-screen horizontal scroll."""
+"""Frameless MainWindow: 42px TabBar, Portrait 700px Dropdown switcher, Landscape 1/3-screen horizontal scroll."""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ from cmp_app.ui.settings_dialog import SettingsDialog
 from cmp_app.ui.workers import FunctionWorker
 
 _RESIZE_MARGIN = 5
-PORTRAIT_DEFAULT_WIDTH = 600
+PORTRAIT_DEFAULT_WIDTH = 700
 LANDSCAPE_VISIBLE_PANES = 3
 _PANE_DIVIDER_PX = 2
 
@@ -174,25 +174,27 @@ class MainWindow(QMainWindow):
 
         self._refresh_all_ui()
         self.append_log(
-            f"Ứng dụng Chrome Multi-Profile Manager đã sẵn sàng (chế độ dọc {PORTRAIT_DEFAULT_WIDTH}px tại 0,0)."
+            f"Ứng dụng Chrome Multi-Profile Manager đã sẵn sàng "
+            f"(chế độ dọc {self._config.portrait_width}px tại 0,0)."
         )
 
     # --- Window Geometry & Frameless Window Controls ---
 
     def _apply_portrait_geometry(self) -> None:
-        """Default startup layout: 600px portrait window pinned at (0, 0), freely resizable."""
+        """Default startup layout: configurable portrait width (700px default) pinned at (0, 0)."""
         if self.isMaximized():
             self.showNormal()
         self._is_portrait = True
+        desired_w = max(360, int(self._config.portrait_width or PORTRAIT_DEFAULT_WIDTH))
         screen = QApplication.primaryScreen()
         if screen is not None:
             avail = screen.availableGeometry()
-            target_w = min(PORTRAIT_DEFAULT_WIDTH, max(360, avail.width()))
+            target_w = min(desired_w, max(360, avail.width()))
             target_h = max(620, avail.height())
             self.resize(target_w, target_h)
             self.move(0, 0)
         else:
-            self.resize(PORTRAIT_DEFAULT_WIDTH, 920)
+            self.resize(desired_w, 920)
             self.move(0, 0)
         self._sync_window_chrome_state()
         self._sync_browser_stage_layout(focus_profile_id=self._current_profile_id())
@@ -249,7 +251,10 @@ class MainWindow(QMainWindow):
             self._root_layout.setContentsMargins(3, 0, 3, 3)
             self.max_btn.setIcon(get_icon("win_max", color="#CBD5E1", size=15))
             self.max_btn.setToolTip("Phóng to cửa sổ")
-        self.dashboard_tab.set_orientation_state(self._is_portrait)
+        self.dashboard_tab.set_orientation_state(self._is_portrait, self._config.portrait_width)
+        self.tab_bar.setVisible(not self._is_portrait)
+        self.portrait_tab_btn.setVisible(self._is_portrait)
+        self._sync_portrait_dropdown()
 
     def _start_window_drag(self, global_pos: QPoint) -> None:
         if self.isMaximized():
@@ -373,6 +378,29 @@ class MainWindow(QMainWindow):
         self.tab_bar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tab_bar.customContextMenuRequested.connect(self._on_tab_bar_context_menu)
         bar_lay.addWidget(self.tab_bar, 1)
+
+        # Portrait mode: spacious Dropdown Tab Switcher + quick Close button (easy on phone remote)
+        self.portrait_tab_btn = QPushButton("Chưa mở tab nào  ▾")
+        self.portrait_tab_btn.setObjectName("PortraitTabDropdown")
+        self.portrait_tab_btn.setIcon(get_icon("tab", color="#94A3B8", size=15))
+        self.portrait_tab_btn.setIconSize(QSize(15, 15))
+        self.portrait_tab_btn.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        self.portrait_tab_btn.setProperty("homeActive", "true")
+        self.portrait_tab_btn.setToolTip("Bấm để chọn tab đang mở hoặc thao tác nhanh")
+        self.portrait_tab_btn.clicked.connect(self._open_portrait_tab_menu)
+        bar_lay.addWidget(self.portrait_tab_btn, 1)
+
+        self.portrait_tab_close_btn = QPushButton()
+        self.portrait_tab_close_btn.setObjectName("PortraitTabClose")
+        self.portrait_tab_close_btn.setIcon(get_icon("close", color="#CBD5E1", size=14))
+        self.portrait_tab_close_btn.setIconSize(QSize(14, 14))
+        self.portrait_tab_close_btn.setFixedSize(34, 34)
+        self.portrait_tab_close_btn.setToolTip("Đóng tab profile đang xem")
+        self.portrait_tab_close_btn.clicked.connect(self._close_current_profile_tab)
+        self.portrait_tab_close_btn.setVisible(False)
+        bar_lay.addWidget(self.portrait_tab_close_btn, 0)
 
         # Always-available drag grip right before ─ □ × (works even when 10 tabs fill the bar)
         self._drag_strip = _DragStripWidget()
@@ -527,6 +555,170 @@ class MainWindow(QMainWindow):
         self.tab_bar.setProperty("homeActive", "true" if active else "false")
         self.tab_bar.style().unpolish(self.tab_bar)
         self.tab_bar.style().polish(self.tab_bar)
+        self.portrait_tab_btn.setProperty("homeActive", "true" if active else "false")
+        self.portrait_tab_btn.style().unpolish(self.portrait_tab_btn)
+        self.portrait_tab_btn.style().polish(self.portrait_tab_btn)
+        self._sync_portrait_dropdown()
+
+    def _sync_portrait_dropdown(self) -> None:
+        """Keep the Portrait Dropdown Tab Switcher button & quick Close button synchronized."""
+        total = self.tab_bar.count()
+        active_pid = self._current_profile_id()
+
+        if total == 0:
+            self.portrait_tab_btn.setIcon(get_icon("tab", color="#94A3B8", size=15))
+            self.portrait_tab_btn.setText("Chưa mở tab nào  ▾")
+            self.portrait_tab_btn.setToolTip("Bấm để mở nhanh profile từ Tổng quan")
+            self.portrait_tab_close_btn.setVisible(False)
+            return
+
+        if self._home_active or not active_pid:
+            self.portrait_tab_btn.setIcon(get_icon("tab", color="#93C5FD", size=15))
+            self.portrait_tab_btn.setText(f"Chọn tab đang mở ({total})  ▾")
+            self.portrait_tab_btn.setToolTip(
+                f"Đang có {total} tab profile chạy — bấm để chuyển nhanh"
+            )
+            self.portrait_tab_close_btn.setVisible(False)
+            return
+
+        idx = self._tab_index_for_profile(active_pid)
+        prof = self._find_profile(active_pid)
+        tab = self._tabs_by_profile.get(active_pid)
+        live_title = self._tab_page_titles.get(active_pid, "")
+        fallback_name = prof.name if prof is not None else active_pid
+        display_title = _format_web_tab_title(live_title, fallback_name, max_len=30)
+
+        if prof is not None:
+            self.portrait_tab_btn.setIcon(get_dot_icon(prof.color_tag, size=12))
+        else:
+            self.portrait_tab_btn.setIcon(get_icon("tab", color="#F8FAFC", size=15))
+
+        pos_str = f"({idx + 1}/{total})" if idx >= 0 else f"({total})"
+        self.portrait_tab_btn.setText(f"{display_title}  {pos_str}  ▾")
+
+        tip_lines = [fallback_name]
+        if live_title and live_title != fallback_name:
+            tip_lines.append(live_title)
+        if prof is not None:
+            tip_lines.append(f"Proxy: {prof.proxy.display_summary()}")
+        if tab is not None and tab.last_stats_text:
+            tip_lines.append(tab.last_stats_text)
+        tip_lines.append("Bấm để chuyển tab hoặc mở menu thao tác nhanh")
+        self.portrait_tab_btn.setToolTip("\n".join(tip_lines))
+        self.portrait_tab_close_btn.setVisible(self._is_portrait)
+
+    def _select_profile_tab_by_index(self, index: int) -> None:
+        if 0 <= index < self.tab_bar.count():
+            self.tab_bar.setCurrentIndex(index)
+            self._activate_profile_tab(index)
+
+    def _open_portrait_tab_menu(self) -> None:
+        """Open a spacious, touch-friendly Dropdown menu for switching tabs & quick actions in Portrait mode."""
+        menu = QMenu(self)
+        menu.setObjectName("PortraitTabMenu")
+        menu.setMinimumWidth(max(300, self.portrait_tab_btn.width()))
+
+        active_pid = self._current_profile_id()
+        total = self.tab_bar.count()
+
+        if total > 0:
+            for i in range(total):
+                pid = str(self.tab_bar.tabData(i) or "")
+                prof = self._find_profile(pid)
+                if prof is None:
+                    continue
+                live_title = self._tab_page_titles.get(pid, "")
+                short_title = _format_web_tab_title(live_title, prof.name, max_len=28)
+                is_current = (not self._home_active) and (pid == active_pid)
+                prefix = "✓ " if is_current else "   "
+                if short_title != prof.name:
+                    label = f"{prefix}{short_title}  —  {prof.name}"
+                else:
+                    label = f"{prefix}{prof.name}"
+                act = QAction(get_dot_icon(prof.color_tag, size=12), label, menu)
+                act.triggered.connect(
+                    lambda _checked=False, idx=i: self._select_profile_tab_by_index(idx)
+                )
+                menu.addAction(act)
+        else:
+            empty_act = QAction("Chưa có tab profile nào đang mở", menu)
+            empty_act.setEnabled(False)
+            menu.addAction(empty_act)
+            if self._config.profiles:
+                act_open_all = QAction(get_icon("play", size=14), "Mở tất cả Profile", menu)
+                act_open_all.triggered.connect(self.start_all_profiles)
+                menu.addAction(act_open_all)
+
+        # Quick actions for currently active profile tab (no right-click needed on mobile remote)
+        if not self._home_active and active_pid in self._tabs_by_profile:
+            prof = self._find_profile(active_pid)
+            tab = self._tabs_by_profile.get(active_pid)
+            if prof is not None and tab is not None:
+                menu.addSeparator()
+
+                act_f5 = QAction(get_icon("reload_page", size=14), "Tải lại trang (F5)", menu)
+                act_f5.triggered.connect(
+                    lambda _checked=False, pid=active_pid: self.reload_profile_page(pid)
+                )
+                menu.addAction(act_f5)
+
+                act_ext = QAction(
+                    get_icon("refresh", size=14), "Reload Extension (Profile này)", menu
+                )
+                act_ext.triggered.connect(
+                    lambda _checked=False, pid=active_pid: self.reload_single_extension(pid)
+                )
+                menu.addAction(act_ext)
+
+                act_ip = QAction(get_icon("globe", size=14), "Kiểm tra IP (Check IP)", menu)
+                act_ip.triggered.connect(
+                    lambda _checked=False, pid=active_pid: self.check_profile_proxy(pid)
+                )
+                menu.addAction(act_ip)
+
+                act_proxy = QAction(
+                    get_icon("sliders", size=14), "Sửa / Đổi Proxy nóng...", menu
+                )
+                act_proxy.triggered.connect(
+                    lambda _checked=False, pid=active_pid: self.open_edit_profile_dialog(pid)
+                )
+                menu.addAction(act_proxy)
+
+                if self._embedder.is_available():
+                    if tab.is_embedded:
+                        act_dock = QAction(
+                            get_icon("detach", size=14), "Tách ra cửa sổ nổi", menu
+                        )
+                        act_dock.triggered.connect(tab.detach)
+                    else:
+                        act_dock = QAction(
+                            get_icon("dock", size=14), "Gắn cửa sổ vào Tab", menu
+                        )
+                        act_dock.triggered.connect(tab.reattach)
+                    menu.addAction(act_dock)
+
+                act_close = QAction(
+                    get_icon("close", color="#FCA5A5", size=14), "Đóng tab này", menu
+                )
+                act_close.triggered.connect(
+                    lambda _checked=False, pid=active_pid: self.stop_profile(pid)
+                )
+                menu.addAction(act_close)
+
+        if not self._home_active or total > 1:
+            menu.addSeparator()
+            if not self._home_active:
+                act_home = QAction(get_icon("home", size=14), "Về Tổng quan (Home)", menu)
+                act_home.triggered.connect(self.show_dashboard)
+                menu.addAction(act_home)
+            if total > 1:
+                act_stop_all = QAction(
+                    get_icon("stop", color="#FCA5A5", size=13), "Đóng tất cả các tab", menu
+                )
+                act_stop_all.triggered.connect(self.stop_all_profiles)
+                menu.addAction(act_stop_all)
+
+        menu.exec(self.portrait_tab_btn.mapToGlobal(QPoint(0, self.portrait_tab_btn.height() + 2)))
 
     def visible_profile_ids(self) -> list[str]:
         """Return profile IDs currently visible in the browser stage."""
@@ -560,6 +752,7 @@ class MainWindow(QMainWindow):
                 tab.setVisible(False)
                 tab.set_tab_active(False)
             self._refresh_tab_highlights("")
+            self._sync_portrait_dropdown()
             return
 
         if self._embedder.is_available():
@@ -587,6 +780,7 @@ class MainWindow(QMainWindow):
                     tab.setVisible(False)
                     tab.set_tab_active(False)
             self._refresh_tab_highlights(active_pid)
+            self._sync_portrait_dropdown()
             return
 
         # Landscape mode: 1/3 screen width per pane + horizontal scrollbar for 4+ open windows
@@ -602,6 +796,7 @@ class MainWindow(QMainWindow):
             tab.set_tab_active(True, focus=(pid == primary_pid))
 
         self._refresh_tab_highlights(primary_pid)
+        self._sync_portrait_dropdown()
 
         if primary_pid and primary_pid in self._tabs_by_profile:
             target_tab = self._tabs_by_profile[primary_pid]
@@ -790,6 +985,8 @@ class MainWindow(QMainWindow):
             tip_lines.append(tab.last_stats_text)
         tip_lines.append("(Chuột phải để F5 / Reload Ext / Check IP / Đổi Proxy)")
         self.tab_bar.setTabToolTip(idx, "\n".join(tip_lines))
+        if profile_id == self._current_profile_id():
+            self._sync_portrait_dropdown()
 
     def _refresh_all_ui(self) -> None:
         statuses = {
@@ -994,12 +1191,22 @@ class MainWindow(QMainWindow):
         if dlg.exec():
             try:
                 new_cfg = dlg.get_config()
+                portrait_width_changed = new_cfg.portrait_width != self._config.portrait_width
                 self._config.chrome_binary_path = new_cfg.chrome_binary_path
                 self._config.extension_load_mode = new_cfg.extension_load_mode
                 self._config.embed_browsers = new_cfg.embed_browsers
+                self._config.portrait_width = new_cfg.portrait_width
+                self._config.throttle_hidden_tabs = new_cfg.throttle_hidden_tabs
                 self._config.extension = new_cfg.extension
                 self._config_store.save(self._config)
-                self.append_log("Đã lưu cấu hình Chrome & Private GitHub Extension.")
+                self.append_log(
+                    f"Đã lưu cài đặt (Chiều rộng dọc: {self._config.portrait_width}px, "
+                    f"Tiết kiệm CPU tab ẩn: {'Bật' if self._config.throttle_hidden_tabs else 'Tắt'})."
+                )
+                if portrait_width_changed and self._is_portrait:
+                    self._apply_portrait_geometry()
+                else:
+                    self._sync_window_chrome_state()
                 self._refresh_all_ui()
             except Exception as exc:
                 self.append_log(f"[Lỗi] Không thể lưu cài đặt: {exc}")
@@ -1033,6 +1240,7 @@ class MainWindow(QMainWindow):
             self._make_tab_close_button(prof.id),
         )
         self._update_profile_tab_header(prof.id)
+        self._sync_portrait_dropdown()
         return tab, idx
 
     def start_or_focus_profile(self, profile_id: str) -> None:
@@ -1118,6 +1326,8 @@ class MainWindow(QMainWindow):
                 self._activate_profile_tab(cur_idx)
             else:
                 self.show_dashboard()
+        else:
+            self._sync_portrait_dropdown()
 
     def _activate_profile_tab(self, index: int) -> None:
         if index < 0 or index >= self.tab_bar.count():

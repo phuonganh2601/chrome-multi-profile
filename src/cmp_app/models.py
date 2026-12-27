@@ -180,6 +180,8 @@ class AppConfig:
     chrome_binary_path: str = ""
     extension_load_mode: ExtensionLoadMode = ExtensionLoadMode.CDP_PIPE
     embed_browsers: bool = True
+    portrait_width: int = 700
+    throttle_hidden_tabs: bool = True
     extension: ExtensionConfig = field(default_factory=ExtensionConfig)
     profiles: list[ProfileConfig] = field(default_factory=list)
 
@@ -189,6 +191,11 @@ class AppConfig:
                 self.extension_load_mode = ExtensionLoadMode(str(self.extension_load_mode))
             except ValueError:
                 self.extension_load_mode = ExtensionLoadMode.CDP_PIPE
+        try:
+            self.portrait_width = max(380, min(1600, int(self.portrait_width)))
+        except (TypeError, ValueError):
+            self.portrait_width = 700
+        self.throttle_hidden_tabs = bool(self.throttle_hidden_tabs)
 
     def to_dict(self) -> dict[str, Any]:
         mode = (
@@ -200,6 +207,8 @@ class AppConfig:
             "chrome_binary_path": self.chrome_binary_path,
             "extension_load_mode": mode.value,
             "embed_browsers": bool(self.embed_browsers),
+            "portrait_width": int(self.portrait_width),
+            "throttle_hidden_tabs": bool(self.throttle_hidden_tabs),
             "extension": self.extension.to_dict(),
             "profiles": [p.to_dict() for p in self.profiles],
         }
@@ -218,6 +227,8 @@ class AppConfig:
             chrome_binary_path=str(data.get("chrome_binary_path", "")),
             extension_load_mode=load_mode,
             embed_browsers=bool(data.get("embed_browsers", True)),
+            portrait_width=int(data.get("portrait_width", 700)),
+            throttle_hidden_tabs=bool(data.get("throttle_hidden_tabs", True)),
             extension=ExtensionConfig.from_dict(data.get("extension")),
             profiles=profiles,
         )

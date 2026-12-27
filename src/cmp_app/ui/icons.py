@@ -135,6 +135,7 @@ _SVG_PATHS: dict[str, str] = {
         '<rect x="5" y="8" width="11" height="11" rx="1.5"/>'
         '<path d="M8 8V6.5A1.5 1.5 0 0 1 9.5 5H17.5A1.5 1.5 0 0 1 19 6.5V14.5A1.5 1.5 0 0 1 17.5 16H16"/>'
     ),
+    "chevron_down": '<polyline points="6 9 12 15 18 9"/>',
 }
 
 

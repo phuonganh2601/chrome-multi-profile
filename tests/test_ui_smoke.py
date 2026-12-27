@@ -64,27 +64,33 @@ def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path) -> None:
         # SettingsDialog instantiation
         sdlg = SettingsDialog(win._config, store.data_dir, parent=win)
         assert sdlg.branch_edit.text() == "main"
+        assert sdlg.portrait_width_spin.value() == 700
+        assert sdlg.throttle_hidden_chk.isChecked() is True
         sdlg.close()
 
-        # Verify frameless 42px TabBar, Windows-11 46x41 controls, Portrait 600px at (0, 0)
+        # Verify frameless 42px TabBar, Windows-11 46x41 controls, Portrait 700px at (0, 0)
         assert bool(win.windowFlags() & Qt.WindowType.FramelessWindowHint)
         assert win.title_tab_bar.height() == 42
         assert win.min_btn.width() > win.min_btn.height()
         assert win.max_btn.width() == 46 and win.close_btn.width() == 46
         assert win.minimumWidth() <= 380
-        assert win.width() == 600
+        assert win.width() == 700
         assert win.pos().x() == 0 and win.pos().y() == 0
         assert win._is_portrait is True
+        assert not win.portrait_tab_btn.isHidden()
+        assert win.tab_bar.isHidden()
         assert not win.log_drawer.isVisible()
 
-        # Open 4 profile tabs: Portrait shows 1 full-width tab, Landscape shows all 4 at 1/3 width + H-scroll
+        # Open 4 profile tabs: Portrait shows 1 full-width tab + Dropdown switcher, Landscape shows tab_bar + 1/3 width H-scroll
         p_ids = [p.id for p in win._config.profiles[:4]]
         for p in win._config.profiles[:4]:
             win._register_browser_tab(p)
         win.tab_bar.setCurrentIndex(0)
         win._activate_profile_tab(0)
         assert win.visible_profile_ids() == [p_ids[0]]
-        assert win._tabs_by_profile[p_ids[0]].maximumWidth() > 600  # freely resizable in portrait
+        assert "(1/4)" in win.portrait_tab_btn.text()
+        assert not win.portrait_tab_close_btn.isHidden()
+        assert win._tabs_by_profile[p_ids[0]].maximumWidth() > 700  # freely resizable in portrait
         assert (
             win.browser_scroll.horizontalScrollBarPolicy()
             == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
@@ -92,6 +98,9 @@ def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path) -> None:
 
         win.toggle_orientation()
         assert win._is_portrait is False
+        assert win.portrait_tab_btn.isHidden()
+        assert win.portrait_tab_close_btn.isHidden()
+        assert not win.tab_bar.isHidden()
         assert (
             win.browser_scroll.horizontalScrollBarPolicy()
             == Qt.ScrollBarPolicy.ScrollBarAsNeeded
@@ -102,13 +111,16 @@ def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path) -> None:
             assert win._tabs_by_profile[pid].minimumWidth() == expected_pane_w
             assert win._tabs_by_profile[pid].maximumWidth() == expected_pane_w
 
-        # Switch back to Portrait -> returns to 600px at (0, 0) with 1 visible pane
+        # Switch back to Portrait -> returns to 700px at (0, 0) with 1 visible pane & Dropdown updated
         win.tab_bar.setCurrentIndex(3)
         win._activate_profile_tab(3)
         win.toggle_orientation()
         assert win._is_portrait is True
-        assert win.width() == 600
+        assert win.width() == 700
         assert win.visible_profile_ids() == [p_ids[3]]
+        assert "(4/4)" in win.portrait_tab_btn.text()
+        assert not win.portrait_tab_btn.isHidden()
+        assert win.tab_bar.isHidden()
 
         # Verify Pull/Reload live status banner helpers
         win.dashboard_tab.set_pull_busy(True)
@@ -142,6 +154,7 @@ def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path) -> None:
         assert not get_icon("win_min").isNull()
         assert not get_icon("win_max").isNull()
         assert not get_icon("win_restore").isNull()
+        assert not get_icon("chevron_down").isNull()
     finally:
         win.close()
 
@@ -228,9 +241,13 @@ def test_profile_and_settings_dialogs_save_real_enums_to_disk(qapp, tmp_path: Pa
         sdlg.repo_url_edit.setText("https://github.com/org/private-ext.git")
         sdlg.token_edit.setText("github_pat_example_123")
         sdlg.load_mode_combo.setCurrentIndex(1)
+        sdlg.portrait_width_spin.setValue(760)
+        sdlg.throttle_hidden_chk.setChecked(False)
         sdlg._on_save()
         saved_cfg = sdlg.get_config()
         assert type(saved_cfg.extension_load_mode) is ExtensionLoadMode
+        assert saved_cfg.portrait_width == 760
+        assert saved_cfg.throttle_hidden_tabs is False
         store.save(saved_cfg)
         sdlg.close()
     finally:
@@ -242,3 +259,5 @@ def test_profile_and_settings_dialogs_save_real_enums_to_disk(qapp, tmp_path: Pa
     assert reloaded.profiles[1].proxy.proxy_type is ProxyType.SSH
     assert reloaded.extension_load_mode is ExtensionLoadMode.LOAD_EXTENSION_FLAG
     assert reloaded.extension.github_token == "github_pat_example_123"
+    assert reloaded.portrait_width == 760
+    assert reloaded.throttle_hidden_tabs is False

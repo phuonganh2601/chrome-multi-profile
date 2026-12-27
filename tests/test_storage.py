@@ -94,3 +94,48 @@ def test_clean_subprocess_env_restores_ld_library_path(monkeypatch: pytest.Monke
     # Case 2: LD_LIBRARY_PATH_ORIG absent -> LD_LIBRARY_PATH removed completely
     env2 = clean_subprocess_env({"LD_LIBRARY_PATH": "/tmp/app/_internal"})
     assert "LD_LIBRARY_PATH" not in env2
+
+
+def test_chrome_throttle_hidden_tabs_flags_toggle(tmp_path: Path) -> None:
+    from cmp_app.browser.process_manager import BrowserProcessManager
+    from cmp_app.proxy.manager import ProxyBridgeManager
+
+    store = ConfigStore(data_dir=tmp_path)
+    cfg = store.load()
+    pm = ProxyBridgeManager()
+    try:
+        mgr = BrowserProcessManager(store, pm)
+        prof = cfg.profiles[0]
+
+        # Default: throttle_hidden_tabs=True -> do NOT pass the 3 anti-throttling flags
+        assert cfg.throttle_hidden_tabs is True
+        args_throttled, *_ = mgr._build_chrome_command(
+            chrome_bin="/usr/bin/google-chrome",
+            app_config=cfg,
+            profile=prof,
+            user_data_dir=tmp_path / "p1",
+            local_proxy_port=18080,
+            wm_class="cmp_p1",
+        )
+        assert "--disable-background-timer-throttling" not in args_throttled
+        assert "--disable-renderer-backgrounding" not in args_throttled
+        assert "--disable-backgrounding-occluded-windows" not in args_throttled
+        assert "--window-size=700,860" in args_throttled
+
+        # Disabled: throttle_hidden_tabs=False -> pass all 3 anti-throttling flags
+        cfg.throttle_hidden_tabs = False
+        cfg.portrait_width = 800
+        args_unthrottled, *_ = mgr._build_chrome_command(
+            chrome_bin="/usr/bin/google-chrome",
+            app_config=cfg,
+            profile=prof,
+            user_data_dir=tmp_path / "p1",
+            local_proxy_port=18080,
+            wm_class="cmp_p1",
+        )
+        assert "--disable-background-timer-throttling" in args_unthrottled
+        assert "--disable-renderer-backgrounding" in args_unthrottled
+        assert "--disable-backgrounding-occluded-windows" in args_unthrottled
+        assert "--window-size=800,860" in args_unthrottled
+    finally:
+        pm.shutdown()

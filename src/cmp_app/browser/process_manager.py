@@ -200,6 +200,102 @@ class BrowserProcessManager:
             )
         return detected[0].path
 
+    def _build_chrome_command(
+        self,
+        *,
+        chrome_bin: str,
+        app_config: AppConfig,
+        profile: ProfileConfig,
+        user_data_dir: Path,
+        local_proxy_port: int,
+        wm_class: str,
+        ext_path_str: str = "",
+        headless: bool = False,
+    ) -> tuple[list[str], bool, int, bool, str]:
+        """Build the Chrome CLI argument vector along with (use_pipe, cdp_port, start_hidden, target_url)."""
+        target_url = profile.startup_url.strip() or "https://www.google.com"
+
+        disabled_features = ",".join(
+            [
+                "Translate",
+                "TranslateUI",
+                "OptimizationHints",
+                "MediaRouter",
+                "DialMediaRouteProvider",
+                "AutofillServerCommunication",
+                "WebAuthenticationConditionalUI",
+                "WebAuthenticationPasskeyUpgrade",
+                "PasswordGeneration",
+            ]
+        )
+
+        cmd: list[str] = [
+            chrome_bin,
+            f"--user-data-dir={user_data_dir}",
+            f"--proxy-server=http://127.0.0.1:{local_proxy_port}",
+            "--proxy-bypass-list=<-loopback>",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-session-crashed-bubble",
+            "--disable-background-networking",
+            "--disable-sync",
+            "--disable-component-update",
+            "--disable-default-apps",
+            "--disable-domain-reliability",
+            "--disable-breakpad",
+            "--disable-crash-reporter",
+            "--disable-client-side-phishing-detection",
+            "--no-pings",
+            "--disable-notifications",
+            "--disable-translate",
+            f"--disable-features={disabled_features}",
+            "--process-per-site",
+        ]
+
+        if not app_config.throttle_hidden_tabs:
+            # User explicitly opted into full-speed background execution for hidden tabs
+            cmd.extend(
+                [
+                    "--disable-background-timer-throttling",
+                    "--disable-renderer-backgrounding",
+                    "--disable-backgrounding-occluded-windows",
+                ]
+            )
+
+        start_hidden = (not headless) and bool(app_config.embed_browsers)
+        if headless:
+            cmd.append("--headless=new")
+            cmd.append(target_url)
+        else:
+            # App mode renders pure HTML viewport with no address bar or internal Chrome tabs
+            cmd.append(f"--app={target_url}")
+            if start_hidden:
+                # Keep unattached Chrome off-screen until reparented into its Qt tab
+                init_w = max(380, min(1600, int(app_config.portrait_width)))
+                cmd.append("--window-position=-32000,-32000")
+                cmd.append(f"--window-size={init_w},860")
+            if sys.platform.startswith("linux"):
+                cmd.append("--ozone-platform=x11")
+                cmd.append(f"--class={wm_class}")
+
+        use_pipe = app_config.extension_load_mode == ExtensionLoadMode.CDP_PIPE
+        cdp_port = 0
+        if use_pipe:
+            cmd.extend(["--remote-debugging-pipe", "--enable-unsafe-extension-debugging"])
+        else:
+            cdp_port = _find_free_port()
+            cmd.append(f"--remote-debugging-port={cdp_port}")
+            if ext_path_str:
+                cmd.append(f"--load-extension={ext_path_str}")
+
+        if profile.extra_args.strip():
+            try:
+                cmd.extend(shlex.split(profile.extra_args))
+            except ValueError:
+                pass
+
+        return cmd, use_pipe, cdp_port, start_hidden, target_url
+
     def start_profile(
         self,
         app_config: AppConfig,
@@ -226,79 +322,16 @@ class BrowserProcessManager:
 
             ext_info = GitHubExtensionSync.inspect_extension(app_config.extension)
             ext_path_str = str(ext_info.resolved_path) if ext_info.valid else ""
-            target_url = profile.startup_url.strip() or "https://www.google.com"
-
-            disabled_features = ",".join(
-                [
-                    "Translate",
-                    "TranslateUI",
-                    "OptimizationHints",
-                    "MediaRouter",
-                    "DialMediaRouteProvider",
-                    "AutofillServerCommunication",
-                    "WebAuthenticationConditionalUI",
-                    "WebAuthenticationPasskeyUpgrade",
-                    "PasswordGeneration",
-                ]
+            cmd, use_pipe, cdp_port, start_hidden, target_url = self._build_chrome_command(
+                chrome_bin=chrome_bin,
+                app_config=app_config,
+                profile=profile,
+                user_data_dir=user_data_dir,
+                local_proxy_port=local_proxy_port,
+                wm_class=wm_class,
+                ext_path_str=ext_path_str,
+                headless=headless,
             )
-
-            cmd: list[str] = [
-                chrome_bin,
-                f"--user-data-dir={user_data_dir}",
-                f"--proxy-server=http://127.0.0.1:{local_proxy_port}",
-                "--proxy-bypass-list=<-loopback>",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--disable-session-crashed-bubble",
-                "--disable-background-networking",
-                "--disable-sync",
-                "--disable-component-update",
-                "--disable-default-apps",
-                "--disable-domain-reliability",
-                "--disable-breakpad",
-                "--disable-crash-reporter",
-                "--disable-client-side-phishing-detection",
-                "--no-pings",
-                "--disable-notifications",
-                "--disable-translate",
-                f"--disable-features={disabled_features}",
-                "--process-per-site",
-                # Keep idle/auto web pages active even when their tab is hidden
-                "--disable-background-timer-throttling",
-                "--disable-renderer-backgrounding",
-                "--disable-backgrounding-occluded-windows",
-            ]
-
-            start_hidden = (not headless) and bool(app_config.embed_browsers)
-            if headless:
-                cmd.append("--headless=new")
-                cmd.append(target_url)
-            else:
-                # App mode renders pure HTML viewport with no address bar or internal Chrome tabs
-                cmd.append(f"--app={target_url}")
-                if start_hidden:
-                    # Keep unattached Chrome off-screen until reparented into its Qt tab
-                    cmd.append("--window-position=-32000,-32000")
-                    cmd.append("--window-size=600,840")
-                if sys.platform.startswith("linux"):
-                    cmd.append("--ozone-platform=x11")
-                    cmd.append(f"--class={wm_class}")
-
-            use_pipe = app_config.extension_load_mode == ExtensionLoadMode.CDP_PIPE
-            cdp_port = 0
-            if use_pipe:
-                cmd.extend(["--remote-debugging-pipe", "--enable-unsafe-extension-debugging"])
-            else:
-                cdp_port = _find_free_port()
-                cmd.append(f"--remote-debugging-port={cdp_port}")
-                if ext_path_str:
-                    cmd.append(f"--load-extension={ext_path_str}")
-
-            if profile.extra_args.strip():
-                try:
-                    cmd.extend(shlex.split(profile.extra_args))
-                except ValueError:
-                    pass
 
             state = ProfileRuntimeState(
                 profile_id=profile.id,

@@ -27,9 +27,77 @@ if [ -e /lib/x86_64-linux-gnu/libxcb-cursor.so.0 ] || [ -e /usr/lib/x86_64-linux
   fi
 fi
 
+# Add double-click launcher (.desktop), icon, and Desktop/App-Menu shortcut installer for Ubuntu
+cp -f src/cmp_app/assets/app_icon.png dist/ChromeMultiProfile/app_icon.png
+
+cat > dist/ChromeMultiProfile/ChromeMultiProfile.desktop << 'EOF'
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Chrome Multi-Profile Manager
+Comment=Quản lý nhiều Chrome Profile kèm Proxy & GitHub Extension
+Exec=bash -c 'cd "$(dirname "%k")" && exec ./ChromeMultiProfile'
+Icon=web-browser
+Terminal=false
+Categories=Network;WebBrowser;Utility;
+StartupNotify=true
+EOF
+chmod +x dist/ChromeMultiProfile/ChromeMultiProfile.desktop
+
+cat > dist/ChromeMultiProfile/create_desktop_shortcut.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+APP_BIN="$APP_DIR/ChromeMultiProfile"
+APP_ICON="$APP_DIR/app_icon.png"
+
+if [ ! -x "$APP_BIN" ]; then
+  chmod +x "$APP_BIN" 2>/dev/null || true
+fi
+
+write_desktop_file() {
+  local target="$1"
+  mkdir -p "$(dirname "$target")"
+  cat > "$target" << DESKTOP_EOF
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Chrome Multi-Profile Manager
+Comment=Quản lý nhiều Chrome Profile kèm Proxy & GitHub Extension
+Path=$APP_DIR
+Exec="$APP_BIN"
+Icon=$APP_ICON
+Terminal=false
+Categories=Network;WebBrowser;Utility;
+StartupNotify=true
+DESKTOP_EOF
+  chmod +x "$target"
+  if command -v gio >/dev/null 2>&1; then
+    gio set "$target" metadata::trusted true 2>/dev/null || true
+  fi
+}
+
+# Update local .desktop with absolute Exec & Icon paths
+write_desktop_file "$APP_DIR/ChromeMultiProfile.desktop"
+
+# Install into Ubuntu Application Menu
+write_desktop_file "${HOME}/.local/share/applications/ChromeMultiProfile.desktop"
+
+# Install onto Desktop if ~/Desktop exists
+if [ -d "${HOME}/Desktop" ]; then
+  write_desktop_file "${HOME}/Desktop/ChromeMultiProfile.desktop"
+  echo "Da tao bieu tuong Desktop: ${HOME}/Desktop/ChromeMultiProfile.desktop"
+fi
+
+echo "Da cai dat shortcut vao Menu ung dung va thu muc hien tai."
+echo "Ban co the nhap dup (double-click) vao 'Chrome Multi-Profile Manager' de chay!"
+EOF
+chmod +x dist/ChromeMultiProfile/create_desktop_shortcut.sh
+
 echo ""
 echo "Build complete: dist/ChromeMultiProfile/ChromeMultiProfile"
 
-# Optional: package into .tar.gz for distribution
+# Package into single .tar.gz for distribution
 tar -czf dist/ChromeMultiProfile-linux-x64.tar.gz -C dist ChromeMultiProfile
 echo "Archive created: dist/ChromeMultiProfile-linux-x64.tar.gz"
