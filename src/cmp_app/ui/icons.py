@@ -129,6 +129,12 @@ _SVG_PATHS: dict[str, str] = {
         '<rect x="2" y="5" width="20" height="14" rx="2"/>'
         '<line x1="18" y1="10" x2="18" y2="14"/>'
     ),
+    "win_min": '<line x1="5" y1="12" x2="19" y2="12"/>',
+    "win_max": '<rect x="5" y="5" width="14" height="14" rx="1.5"/>',
+    "win_restore": (
+        '<rect x="5" y="8" width="11" height="11" rx="1.5"/>'
+        '<path d="M8 8V6.5A1.5 1.5 0 0 1 9.5 5H17.5A1.5 1.5 0 0 1 19 6.5V14.5A1.5 1.5 0 0 1 17.5 16H16"/>'
+    ),
 }
 
 

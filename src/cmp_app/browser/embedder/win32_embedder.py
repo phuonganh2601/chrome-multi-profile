@@ -41,6 +41,7 @@ class Win32WindowEmbedder(WindowEmbedder):
 
     def __init__(self) -> None:
         self._saved_styles: dict[int, tuple[int, int]] = {}
+        self._top_crops: dict[int, int] = {}
         self._user32 = ctypes.windll.user32 if sys.platform == "win32" else None
 
     def is_available(self) -> bool:
@@ -91,7 +92,51 @@ class Win32WindowEmbedder(WindowEmbedder):
         user32.EnumWindows(WNDENUMPROC(_enum_cb), 0)
         return found[0] if found else None
 
-    def embed(self, browser_win_id: int, container_win_id: int, width: int, height: int) -> bool:
+    def detect_top_inset(self, browser_win_id: int) -> int:
+        """Measure Chrome App-Mode's internal titlebar height in physical pixels."""
+        if not self.is_available() or not self.is_window_alive(browser_win_id):
+            return 0
+        user32 = self._user32
+        try:
+            render_hwnd = user32.FindWindowExW(
+                browser_win_id, 0, "Chrome_RenderWidgetHostHWND", None
+            )
+            if render_hwnd:
+                parent_rect = wintypes.RECT()
+                child_rect = wintypes.RECT()
+                if user32.GetWindowRect(browser_win_id, ctypes.byref(parent_rect)) and user32.GetWindowRect(
+                    render_hwnd, ctypes.byref(child_rect)
+                ):
+                    inset = int(child_rect.top - parent_rect.top)
+                    if 16 <= inset <= 96:
+                        return inset
+        except Exception:
+            pass
+        return 0
+
+    def get_window_title(self, browser_win_id: int) -> str:
+        """Read Chrome's current native window title (live page title)."""
+        if not self.is_available() or not self.is_window_alive(browser_win_id):
+            return ""
+        user32 = self._user32
+        try:
+            length = user32.GetWindowTextLengthW(browser_win_id)
+            if length <= 0:
+                return ""
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(browser_win_id, buf, length + 1)
+            return _clean_chrome_title(buf.value)
+        except Exception:
+            return ""
+
+    def embed(
+        self,
+        browser_win_id: int,
+        container_win_id: int,
+        width: int,
+        height: int,
+        top_crop: int = 0,
+    ) -> bool:
         if not self.is_available() or not self.is_window_alive(browser_win_id):
             return False
         user32 = self._user32
@@ -102,6 +147,13 @@ class Win32WindowEmbedder(WindowEmbedder):
                 self._saved_styles[browser_win_id] = (orig_style, orig_ex)
             else:
                 orig_style = self._saved_styles[browser_win_id][0]
+
+            # Ensure container clips child HWND so negative-Y top_crop never bleeds onto tab bar
+            cont_style = user32.GetWindowLongW(container_win_id, GWL_STYLE)
+            if not (cont_style & WS_CLIPCHILDREN):
+                user32.SetWindowLongW(
+                    container_win_id, GWL_STYLE, cont_style | WS_CLIPCHILDREN | WS_CLIPSIBLINGS
+                )
 
             strip_mask = (
                 WS_POPUP
@@ -116,29 +168,39 @@ class Win32WindowEmbedder(WindowEmbedder):
             new_style = (orig_style & ~strip_mask) | WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS
             user32.SetWindowLongW(browser_win_id, GWL_STYLE, new_style)
             user32.SetParent(browser_win_id, container_win_id)
+
+            detected = self.detect_top_inset(browser_win_id)
+            crop = max(0, int(detected if detected > 0 else top_crop))
+            self._top_crops[browser_win_id] = crop
+
             user32.SetWindowPos(
                 browser_win_id,
                 0,
                 0,
-                0,
+                -crop,
                 max(1, int(width)),
-                max(1, int(height)),
+                max(1, int(height) + crop),
                 SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
             )
             return True
         except Exception:
             return False
 
-    def resize(self, browser_win_id: int, width: int, height: int) -> None:
+    def resize(
+        self, browser_win_id: int, width: int, height: int, top_crop: int | None = None
+    ) -> None:
         if not self.is_available() or not self.is_window_alive(browser_win_id):
             return
+        if top_crop is not None:
+            self._top_crops[browser_win_id] = max(0, int(top_crop))
+        crop = self._top_crops.get(browser_win_id, 0)
         self._user32.SetWindowPos(
             browser_win_id,
             0,
             0,
-            0,
+            -crop,
             max(1, int(width)),
-            max(1, int(height)),
+            max(1, int(height) + crop),
             SWP_NOZORDER | SWP_NOACTIVATE,
         )
 
@@ -160,6 +222,7 @@ class Win32WindowEmbedder(WindowEmbedder):
             return False
         user32 = self._user32
         try:
+            self._top_crops.pop(browser_win_id, None)
             user32.SetParent(browser_win_id, 0)
             saved = self._saved_styles.pop(browser_win_id, None)
             if saved is not None:
@@ -184,3 +247,11 @@ class Win32WindowEmbedder(WindowEmbedder):
         if not self.is_available() or not browser_win_id:
             return False
         return bool(self._user32.IsWindow(browser_win_id))
+
+
+def _clean_chrome_title(raw: str) -> str:
+    title = (raw or "").strip()
+    for suffix in (" - Google Chrome", " - Chromium", " - Google Chrome for Testing"):
+        if title.endswith(suffix):
+            title = title[: -len(suffix)].strip()
+    return title

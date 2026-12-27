@@ -1,25 +1,46 @@
-"""Portrait-friendly Dashboard overview tab without duplicated toolbar buttons."""
+"""Consolidated Dashboard & Control Center tab holding all actions and up to 10 profile cards."""
 
 from __future__ import annotations
 
 import platform
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QFrame,
+    QHBoxLayout,
     QLabel,
+    QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
+from cmp_app.browser.process_manager import ProfileStatus
 from cmp_app.constants import MAX_PROFILES
 from cmp_app.github_ext.sync_manager import ExtensionInfo
-from cmp_app.models import AppConfig
+from cmp_app.models import AppConfig, ProfileConfig
+from cmp_app.ui.icons import get_icon
+from cmp_app.ui.profile_sidebar import ProfileCardWidget
 
 
 class DashboardTab(QWidget):
-    """Clean, narrow-screen-friendly overview tab inside the workspace."""
+    """Unified Overview & Profile Management tab so browser tabs remain 100% pure web content."""
+
+    pull_reload_clicked = Signal()
+    reload_all_clicked = Signal()
+    settings_clicked = Signal()
+    start_all_clicked = Signal()
+    stop_all_clicked = Signal()
+    toggle_orientation_clicked = Signal()
+    toggle_log_clicked = Signal(bool)
+
+    add_profile_clicked = Signal()
+    start_or_focus_profile = Signal(str)
+    stop_profile = Signal(str)
+    reload_profile_extension = Signal(str)
+    duplicate_profile = Signal(str)
+    edit_profile = Signal(str)
+    delete_profile = Signal(str)
 
     def __init__(self, embedder_available: bool, parent=None) -> None:
         super().__init__(parent)
@@ -29,102 +50,225 @@ class DashboardTab(QWidget):
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll = QScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
-        content = QWidget()
-        root = QVBoxLayout(content)
-        root.setContentsMargins(16, 16, 16, 16)
-        root.setSpacing(12)
+        self._content = QWidget()
+        root = QVBoxLayout(self._content)
+        root.setContentsMargins(10, 10, 10, 12)
+        root.setSpacing(10)
 
-        title = QLabel("Chrome Multi-Profile")
-        title.setStyleSheet("font-size: 19px; font-weight: 700; color: #F8FAFC;")
-        root.addWidget(title)
+        # --- Action Hub Card (2 compact rows fit cleanly down to 360px portrait width) ---
+        actions_card = QFrame()
+        actions_card.setProperty("role", "card")
+        ac_lay = QVBoxLayout(actions_card)
+        ac_lay.setContentsMargins(8, 8, 8, 8)
+        ac_lay.setSpacing(6)
 
-        subtitle = QLabel(
-            "Bấm nút 'Profiles' ở góc trái trên để mở ngăn kéo quản lý tối đa 10 profile Chrome "
-            "(tự ẩn khi làm việc trên web), hoặc bấm 'Pull & Reload' để đồng bộ Extension từ GitHub."
+        row1 = QHBoxLayout()
+        row1.setSpacing(6)
+
+        self.pull_reload_btn = QPushButton("Pull && Reload")
+        self.pull_reload_btn.setIcon(get_icon("git_pull", size=14))
+        self.pull_reload_btn.setIconSize(QSize(14, 14))
+        self.pull_reload_btn.setFixedHeight(32)
+        self.pull_reload_btn.setProperty("variant", "primary")
+        self.pull_reload_btn.setToolTip(
+            "Pull phiên bản mới nhất từ Private GitHub và reload extension trên toàn bộ profile đang chạy"
         )
-        subtitle.setWordWrap(True)
-        subtitle.setProperty("role", "muted")
-        root.addWidget(subtitle)
+        self.pull_reload_btn.clicked.connect(self.pull_reload_clicked.emit)
+        row1.addWidget(self.pull_reload_btn, 2)
 
-        # Single-column vertical stat cards — scales smoothly from 380px portrait to ultrawide
-        self.profiles_card, self.profiles_val, self.profiles_sub = self._make_stat_card(
-            "Profiles đang chạy", f"0 / {MAX_PROFILES}", "Tổng số đã tạo: 0"
-        )
-        self.ext_card, self.ext_val, self.ext_sub = self._make_stat_card(
-            "Shared Extension (GitHub)", "Chưa sẵn sàng", "Mở menu ⋯ → Cài đặt để thiết lập repo"
-        )
-        self.env_card, self.env_val, self.env_sub = self._make_stat_card(
-            "Nền tảng & Nhúng Tab",
-            f"{platform.system()} ({platform.machine()})",
-            "Nhúng Chrome App Mode: Sẵn sàng"
-            if self._embedder_available
-            else "Chế độ cửa sổ nổi",
-        )
+        self.reload_all_btn = QPushButton("Reload All")
+        self.reload_all_btn.setIcon(get_icon("refresh", size=14))
+        self.reload_all_btn.setIconSize(QSize(14, 14))
+        self.reload_all_btn.setFixedHeight(32)
+        self.reload_all_btn.setToolTip("Reload extension cục bộ trên tất cả profile đang chạy")
+        self.reload_all_btn.clicked.connect(self.reload_all_clicked.emit)
+        row1.addWidget(self.reload_all_btn, 1)
 
-        root.addWidget(self.profiles_card)
-        root.addWidget(self.ext_card)
-        root.addWidget(self.env_card)
+        self.settings_btn = QPushButton()
+        self.settings_btn.setIcon(get_icon("settings", size=15))
+        self.settings_btn.setIconSize(QSize(15, 15))
+        self.settings_btn.setProperty("iconOnly", "true")
+        self.settings_btn.setFixedSize(34, 32)
+        self.settings_btn.setToolTip("Cài đặt Chrome & Private GitHub Extension")
+        self.settings_btn.clicked.connect(self.settings_clicked.emit)
+        row1.addWidget(self.settings_btn)
+        ac_lay.addLayout(row1)
 
-        tips = QFrame()
-        tips.setProperty("role", "card")
-        tips_layout = QVBoxLayout(tips)
-        tips_layout.setContentsMargins(14, 12, 14, 12)
-        tips_layout.setSpacing(6)
-        tips_title = QLabel("Hướng dẫn nhanh")
-        tips_title.setStyleSheet("font-weight: 600; font-size: 13px;")
-        tips_layout.addWidget(tips_title)
-        tips_body = QLabel(
-            "1. Mở menu ⋯ → Cài đặt để cấu hình thư mục Extension chung & Private GitHub PAT.\n"
-            "2. Bấm 'Profiles' để thêm / sao chép / mở tối đa 10 Profile với Proxy riêng (HTTP, SOCKS4, SOCKS5, SSH).\n"
-            "3. Ngăn kéo Profiles hiển thị đè lên web và tự động ẩn khi bạn click ra ngoài hoặc mở tab.\n"
-            "4. Dùng nút chuyển Dọc / Ngang trên thanh công cụ để đổi bố cục bất cứ lúc nào."
+        row2 = QHBoxLayout()
+        row2.setSpacing(6)
+
+        self.start_all_btn = QPushButton("Mở tất cả")
+        self.start_all_btn.setIcon(get_icon("play", size=13))
+        self.start_all_btn.setIconSize(QSize(13, 13))
+        self.start_all_btn.setFixedHeight(30)
+        self.start_all_btn.setProperty("compact", "true")
+        self.start_all_btn.setToolTip("Khởi chạy toàn bộ profile đã cấu hình")
+        self.start_all_btn.clicked.connect(self.start_all_clicked.emit)
+        row2.addWidget(self.start_all_btn, 1)
+
+        self.stop_all_btn = QPushButton("Đóng tất cả")
+        self.stop_all_btn.setIcon(get_icon("stop", size=12))
+        self.stop_all_btn.setIconSize(QSize(12, 12))
+        self.stop_all_btn.setFixedHeight(30)
+        self.stop_all_btn.setProperty("compact", "true")
+        self.stop_all_btn.setToolTip("Dừng toàn bộ profile Chrome đang chạy")
+        self.stop_all_btn.clicked.connect(self.stop_all_clicked.emit)
+        row2.addWidget(self.stop_all_btn, 1)
+
+        self.layout_btn = QPushButton()
+        self.layout_btn.setIcon(get_icon("landscape", size=15))
+        self.layout_btn.setIconSize(QSize(15, 15))
+        self.layout_btn.setProperty("iconOnly", "true")
+        self.layout_btn.setFixedSize(34, 30)
+        self.layout_btn.setToolTip("Chuyển sang chế độ Ngang (Landscape)")
+        self.layout_btn.clicked.connect(self.toggle_orientation_clicked.emit)
+        row2.addWidget(self.layout_btn)
+
+        self.log_btn = QPushButton()
+        self.log_btn.setIcon(get_icon("terminal", size=15))
+        self.log_btn.setIconSize(QSize(15, 15))
+        self.log_btn.setProperty("iconOnly", "true")
+        self.log_btn.setCheckable(True)
+        self.log_btn.setChecked(False)
+        self.log_btn.setFixedSize(34, 30)
+        self.log_btn.setToolTip("Bật / Tắt khung Nhật ký hoạt động (Log)")
+        self.log_btn.toggled.connect(self.toggle_log_clicked.emit)
+        row2.addWidget(self.log_btn)
+        ac_lay.addLayout(row2)
+
+        root.addWidget(actions_card)
+
+        # --- Compact Status Strip (Extension + Running + OS) ---
+        status_card = QFrame()
+        status_card.setProperty("role", "card")
+        st_lay = QVBoxLayout(status_card)
+        st_lay.setContentsMargins(10, 8, 10, 8)
+        st_lay.setSpacing(3)
+
+        self.status_top_lbl = QLabel(
+            f"Đang chạy: 0 / {MAX_PROFILES}  ·  {platform.system()} ({platform.machine()})"
         )
-        tips_body.setProperty("role", "muted")
-        tips_body.setWordWrap(True)
-        tips_layout.addWidget(tips_body)
-        root.addWidget(tips)
+        self.status_top_lbl.setStyleSheet("font-weight: 600; font-size: 12px; color: #E2E8F0;")
+        st_lay.addWidget(self.status_top_lbl)
+
+        self.ext_status_lbl = QLabel("Extension: Chưa cấu hình (bấm ⚙ để thiết lập)")
+        self.ext_status_lbl.setProperty("role", "muted")
+        self.ext_status_lbl.setWordWrap(True)
+        st_lay.addWidget(self.ext_status_lbl)
+
+        root.addWidget(status_card)
+
+        # --- Profiles Header + Add Button ---
+        prof_hdr = QHBoxLayout()
+        prof_hdr.setSpacing(6)
+
+        self.count_label = QLabel(f"Profiles (0 / {MAX_PROFILES})")
+        self.count_label.setStyleSheet("font-weight: 700; font-size: 14px; color: #F8FAFC;")
+        prof_hdr.addWidget(self.count_label, 1)
+
+        self.add_btn = QPushButton("Thêm")
+        self.add_btn.setIcon(get_icon("plus", size=14))
+        self.add_btn.setIconSize(QSize(14, 14))
+        self.add_btn.setFixedSize(84, 30)
+        self.add_btn.setProperty("variant", "primary")
+        self.add_btn.setToolTip("Thêm Chrome Profile mới")
+        self.add_btn.clicked.connect(lambda _checked=False: self.add_profile_clicked.emit())
+        prof_hdr.addWidget(self.add_btn)
+        root.addLayout(prof_hdr)
+
+        # --- Embedded Profile Cards Container ---
+        self._list_layout = QVBoxLayout()
+        self._list_layout.setContentsMargins(0, 0, 0, 0)
+        self._list_layout.setSpacing(8)
+        root.addLayout(self._list_layout)
+
+        hint = QLabel(
+            "Mẹo: Chuột phải vào tên tab Profile để F5, Reload Ext, Check IP, Đổi Proxy nóng hoặc Tách cửa sổ."
+        )
+        hint.setProperty("role", "muted")
+        hint.setWordWrap(True)
+        root.addWidget(hint)
 
         root.addStretch()
-        scroll.setWidget(content)
-        outer.addWidget(scroll)
+        self._scroll.setWidget(self._content)
+        outer.addWidget(self._scroll)
 
-    def _make_stat_card(self, label: str, value: str, sub: str) -> tuple[QFrame, QLabel, QLabel]:
-        frame = QFrame()
-        frame.setProperty("role", "card")
-        lay = QVBoxLayout(frame)
-        lay.setContentsMargins(14, 10, 14, 10)
-        lay.setSpacing(3)
+    def set_orientation_state(self, is_portrait: bool) -> None:
+        if is_portrait:
+            self.layout_btn.setIcon(get_icon("landscape", size=15))
+            self.layout_btn.setToolTip("Chuyển sang chế độ Ngang (Landscape)")
+        else:
+            self.layout_btn.setIcon(get_icon("portrait", size=15))
+            self.layout_btn.setToolTip("Chuyển về chế độ Dọc (Portrait tại góc 0,0)")
 
-        lbl = QLabel(label)
-        lbl.setProperty("role", "muted")
-        val = QLabel(value)
-        val.setStyleSheet("font-size: 15px; font-weight: 700; color: #F8FAFC;")
-        val.setWordWrap(True)
-        sub_lbl = QLabel(sub)
-        sub_lbl.setProperty("role", "muted")
-        sub_lbl.setWordWrap(True)
+    def set_log_checked(self, visible: bool) -> None:
+        self.log_btn.blockSignals(True)
+        self.log_btn.setChecked(visible)
+        self.log_btn.blockSignals(False)
 
-        lay.addWidget(lbl)
-        lay.addWidget(val)
-        lay.addWidget(sub_lbl)
-        return frame, val, sub_lbl
+    def scroll_to_bottom(self) -> None:
+        def _scroll() -> None:
+            bar = self._scroll.verticalScrollBar()
+            bar.setValue(bar.maximum())
+
+        QTimer.singleShot(0, _scroll)
+
+    def refresh_profiles(
+        self, profiles: list[ProfileConfig], statuses: dict[str, ProfileStatus]
+    ) -> None:
+        can_add_more = len(profiles) < MAX_PROFILES
+        self.count_label.setText(f"Profiles ({len(profiles)} / {MAX_PROFILES})")
+        self.add_btn.setEnabled(can_add_more)
+        self.add_btn.setToolTip(
+            "Thêm Chrome Profile mới"
+            if can_add_more
+            else f"Đã đạt giới hạn tối đa {MAX_PROFILES} profile."
+        )
+
+        while self._list_layout.count() > 0:
+            item = self._list_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+
+        for prof in profiles:
+            st = statuses.get(prof.id, ProfileStatus.STOPPED)
+            card = ProfileCardWidget(prof, st, can_duplicate=can_add_more)
+            card.start_or_focus_clicked.connect(self.start_or_focus_profile.emit)
+            card.stop_clicked.connect(self.stop_profile.emit)
+            card.reload_ext_clicked.connect(self.reload_profile_extension.emit)
+            card.duplicate_clicked.connect(self.duplicate_profile.emit)
+            card.edit_clicked.connect(self.edit_profile.emit)
+            card.delete_clicked.connect(self.delete_profile.emit)
+            self._list_layout.addWidget(card)
+
+        self._list_layout.activate()
+        self._content.adjustSize()
+        self._content.updateGeometry()
 
     def update_summary(
         self, app_config: AppConfig, running_count: int, ext_info: ExtensionInfo
     ) -> None:
-        self.profiles_val.setText(f"{running_count} / {MAX_PROFILES}")
-        self.profiles_sub.setText(
-            f"Đã cấu hình: {len(app_config.profiles)} / {MAX_PROFILES} profile"
+        embed_note = "Nhúng toàn khung" if self._embedder_available else "Cửa sổ nổi"
+        self.status_top_lbl.setText(
+            f"Đang chạy: {running_count} / {MAX_PROFILES}  ·  {platform.system()} ({embed_note})"
         )
         if ext_info.valid:
-            commit = f" · {ext_info.git_branch}@{ext_info.git_commit}" if ext_info.git_commit else ""
-            self.ext_val.setText(f"{ext_info.name} v{ext_info.version}")
-            self.ext_sub.setText(f"MV{ext_info.manifest_version}{commit}\n{ext_info.resolved_path}")
+            commit = f" ({ext_info.git_branch}@{ext_info.git_commit})" if ext_info.git_commit else ""
+            self.ext_status_lbl.setText(
+                f"Extension: {ext_info.name} v{ext_info.version} · MV{ext_info.manifest_version}{commit}"
+            )
+            self.ext_status_lbl.setToolTip(str(ext_info.resolved_path))
         else:
-            self.ext_val.setText("Chưa sẵn sàng")
-            self.ext_sub.setText(ext_info.error or "Mở menu ⋯ → Cài đặt để thiết lập extension.")
+            self.ext_status_lbl.setText(
+                f"Extension: {ext_info.error or 'Chưa cấu hình (bấm ⚙ để thiết lập)'}"
+            )
+            self.ext_status_lbl.setToolTip("")

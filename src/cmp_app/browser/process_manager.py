@@ -315,6 +315,25 @@ class BrowserProcessManager:
         self._log(f"[{profile.name}] Đã tải lại trang web ({count} tab).")
         return count
 
+    def get_page_title(self, profile_id: str) -> str:
+        """Read the active page title from Chrome via CDP."""
+        with self._lock:
+            state = self._states.get(profile_id)
+            if not self.is_running(profile_id) or state is None or state.cdp is None:
+                return ""
+            cdp = state.cdp
+        info = cdp.get_active_page_info()
+        return info.get("title", "")
+
+    def measure_chrome_top_inset(self, profile_id: str) -> int | None:
+        """Measure Chrome App-Mode's internal titlebar height in physical pixels via CDP."""
+        with self._lock:
+            state = self._states.get(profile_id)
+            if not self.is_running(profile_id) or state is None or state.cdp is None:
+                return None
+            cdp = state.cdp
+        return cdp.measure_chrome_top_inset_px()
+
     def reload_extension(self, app_config: AppConfig, profile: ProfileConfig) -> tuple[bool, str]:
         """Reload shared extension on a single running profile without closing Chrome."""
         with self._lock:

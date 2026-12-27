@@ -16,6 +16,7 @@ class LinuxX11WindowEmbedder(WindowEmbedder):
     def __init__(self) -> None:
         self._display: Any = None
         self._xlib_available = False
+        self._top_crops: dict[int, int] = {}
         self._init_display()
 
     def _init_display(self) -> None:
@@ -108,23 +109,57 @@ class LinuxX11WindowEmbedder(WindowEmbedder):
                 continue
         return None
 
-    def embed(self, browser_win_id: int, container_win_id: int, width: int, height: int) -> bool:
+    def get_window_title(self, browser_win_id: int) -> str:
+        if not self.is_available() or not browser_win_id:
+            return ""
+        try:
+            win = self._display.create_resource_object("window", browser_win_id)
+            net_wm_name = self._display.intern_atom("_NET_WM_NAME")
+            utf8_str = self._display.intern_atom("UTF8_STRING")
+            prop = win.get_full_property(net_wm_name, utf8_str)
+            raw = ""
+            if prop and prop.value:
+                val = prop.value
+                raw = val.decode("utf-8", errors="replace") if isinstance(val, bytes) else str(val)
+            else:
+                name = win.get_wm_name()
+                if name:
+                    raw = name.decode("utf-8", errors="replace") if isinstance(name, bytes) else str(name)
+            title = raw.strip()
+            for suffix in (" - Google Chrome", " - Chromium", " - Google Chrome for Testing"):
+                if title.endswith(suffix):
+                    title = title[: -len(suffix)].strip()
+            return title
+        except Exception:
+            return ""
+
+    def embed(
+        self,
+        browser_win_id: int,
+        container_win_id: int,
+        width: int,
+        height: int,
+        top_crop: int = 0,
+    ) -> bool:
         if not self.is_available() or not self.is_window_alive(browser_win_id):
             return False
         try:
             from Xlib import X  # type: ignore[import-untyped]
+
+            crop = max(0, int(top_crop))
+            self._top_crops[browser_win_id] = crop
 
             browser_win = self._display.create_resource_object("window", browser_win_id)
             container_win = self._display.create_resource_object("window", container_win_id)
 
             browser_win.unmap()
             self._display.sync()
-            browser_win.reparent(container_win, 0, 0)
+            browser_win.reparent(container_win, 0, -crop)
             browser_win.configure(
                 x=0,
-                y=0,
+                y=-crop,
                 width=max(1, int(width)),
-                height=max(1, int(height)),
+                height=max(1, int(height) + crop),
                 border_width=0,
             )
             browser_win.map()
@@ -135,13 +170,21 @@ class LinuxX11WindowEmbedder(WindowEmbedder):
         except Exception:
             return False
 
-    def resize(self, browser_win_id: int, width: int, height: int) -> None:
+    def resize(
+        self, browser_win_id: int, width: int, height: int, top_crop: int | None = None
+    ) -> None:
         if not self.is_available() or not self.is_window_alive(browser_win_id):
             return
         try:
+            if top_crop is not None:
+                self._top_crops[browser_win_id] = max(0, int(top_crop))
+            crop = self._top_crops.get(browser_win_id, 0)
             browser_win = self._display.create_resource_object("window", browser_win_id)
             browser_win.configure(
-                x=0, y=0, width=max(1, int(width)), height=max(1, int(height))
+                x=0,
+                y=-crop,
+                width=max(1, int(width)),
+                height=max(1, int(height) + crop),
             )
             self._display.flush()
         except Exception:
@@ -176,6 +219,7 @@ class LinuxX11WindowEmbedder(WindowEmbedder):
         if not self.is_available() or not self.is_window_alive(browser_win_id):
             return False
         try:
+            self._top_crops.pop(browser_win_id, None)
             root = self._display.screen().root
             browser_win = self._display.create_resource_object("window", browser_win_id)
             browser_win.unmap()

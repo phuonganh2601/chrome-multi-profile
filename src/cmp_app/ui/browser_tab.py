@@ -1,16 +1,14 @@
-"""Streamlined embedded Chrome tab widget optimized for narrow/portrait screens."""
+"""Pure-web embedded Chrome tab widget (zero internal toolbar, auto-crops Chrome App-Mode titlebar)."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QResizeEvent, QShowEvent
+import sys
+
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QResizeEvent, QShowEvent
 from PySide6.QtWidgets import (
-    QFrame,
-    QHBoxLayout,
     QLabel,
-    QMenu,
     QPushButton,
-    QSizePolicy,
     QStackedLayout,
     QVBoxLayout,
     QWidget,
@@ -23,7 +21,7 @@ from cmp_app.ui.icons import get_icon
 
 
 class _NativeHostCanvas(QWidget):
-    """Native OS container widget that receives the reparented Chrome window."""
+    """Native OS container widget that receives and clips the reparented Chrome window."""
 
     resized = Signal(int, int)
 
@@ -49,13 +47,9 @@ class _NativeHostCanvas(QWidget):
 
 
 class EmbeddedBrowserTab(QWidget):
-    """Represents one running Chrome App-Mode profile embedded inside a QTabWidget tab."""
+    """Represents one running Chrome App-Mode profile displaying 100% web content inside a tab."""
 
-    reload_page_requested = Signal(str)
-    reload_extension_requested = Signal(str)
-    check_proxy_requested = Signal(str)
-    edit_proxy_requested = Signal(str)
-    stop_profile_requested = Signal(str)
+    embedded_ready = Signal(str)
     log_message = Signal(str)
 
     def __init__(
@@ -76,6 +70,7 @@ class EmbeddedBrowserTab(QWidget):
         self._is_embedded: bool = False
         self._is_active_tab: bool = True
         self._poll_attempts: int = 0
+        self._top_crop_px: int = 0
         self._last_stats_text: str = ""
 
         self._poll_timer = QTimer(self)
@@ -88,74 +83,24 @@ class EmbeddedBrowserTab(QWidget):
     def profile_id(self) -> str:
         return self._profile.id
 
+    @property
+    def profile(self) -> ProfileConfig:
+        return self._profile
+
+    @property
+    def is_embedded(self) -> bool:
+        return self._is_embedded
+
+    @property
+    def last_stats_text(self) -> str:
+        return self._last_stats_text
+
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # --- Ultra-compact 38px tab strip (fits smoothly down to 360px portrait width) ---
-        bar = QFrame()
-        bar.setProperty("role", "tab_toolbar")
-        bar.setFixedHeight(38)
-        bar_layout = QHBoxLayout(bar)
-        bar_layout.setContentsMargins(8, 4, 8, 4)
-        bar_layout.setSpacing(6)
-
-        self.dot_label = QLabel("●")
-        self.dot_label.setStyleSheet(f"color: {self._profile.color_tag}; font-size: 13px;")
-        bar_layout.addWidget(self.dot_label)
-
-        self.name_label = QLabel(self._profile.name)
-        self.name_label.setStyleSheet("font-weight: 600;")
-        self.name_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.name_label.setMinimumWidth(40)
-        bar_layout.addWidget(self.name_label, 1)
-
-        proxy_tag = (
-            self._profile.proxy.proxy_type.label
-            if self._profile.proxy.is_active()
-            else "Direct"
-        )
-        self.proxy_badge = QLabel(proxy_tag)
-        self.proxy_badge.setProperty("role", "badge")
-        self.proxy_badge.setToolTip(self._profile.proxy.display_summary())
-        bar_layout.addWidget(self.proxy_badge)
-
-        # Compact primary controls: F5 Page Reload | Reload Ext | More Menu
-        self.reload_page_btn = QPushButton()
-        self.reload_page_btn.setIcon(get_icon("reload_page", size=14))
-        self.reload_page_btn.setIconSize(QSize(14, 14))
-        self.reload_page_btn.setProperty("iconOnly", "true")
-        self.reload_page_btn.setFixedSize(30, 28)
-        self.reload_page_btn.setToolTip("Tải lại trang web (F5)")
-        self.reload_page_btn.clicked.connect(
-            lambda: self.reload_page_requested.emit(self._profile.id)
-        )
-        bar_layout.addWidget(self.reload_page_btn)
-
-        self.reload_ext_btn = QPushButton("Reload Ext")
-        self.reload_ext_btn.setIcon(get_icon("refresh", size=14))
-        self.reload_ext_btn.setIconSize(QSize(14, 14))
-        self.reload_ext_btn.setProperty("compact", "true")
-        self.reload_ext_btn.setFixedSize(100, 28)
-        self.reload_ext_btn.setToolTip("Reload Extension cho riêng profile này")
-        self.reload_ext_btn.clicked.connect(
-            lambda: self.reload_extension_requested.emit(self._profile.id)
-        )
-        bar_layout.addWidget(self.reload_ext_btn)
-
-        self.more_btn = QPushButton()
-        self.more_btn.setIcon(get_icon("more", size=15))
-        self.more_btn.setIconSize(QSize(15, 15))
-        self.more_btn.setProperty("iconOnly", "true")
-        self.more_btn.setFixedSize(30, 28)
-        self.more_btn.setToolTip("Tùy chọn Proxy, Check IP & Cửa sổ")
-        self.more_btn.clicked.connect(self._open_tab_menu)
-        bar_layout.addWidget(self.more_btn)
-
-        root.addWidget(bar)
-
-        # --- Stacked viewport: Placeholder / Native Host Canvas ---
+        # --- Full-area stacked viewport: Placeholder / Native Host Canvas (0px toolbar) ---
         self._viewport_host = QWidget()
         self._stack = QStackedLayout(self._viewport_host)
         self._stack.setContentsMargins(0, 0, 0, 0)
@@ -174,7 +119,8 @@ class EmbeddedBrowserTab(QWidget):
         ph_layout.addWidget(self.status_title)
 
         self.status_subtitle = QLabel(
-            "Trang web sẽ tự động được nhúng vào khung này ngay khi Chrome sẵn sàng."
+            "Trang web sẽ tự động được nhúng toàn khung ngay khi Chrome sẵn sàng.\n"
+            "(Chuột phải vào tên tab để F5, Reload Ext, Check IP hoặc Đổi Proxy)"
         )
         self.status_subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.status_subtitle.setWordWrap(True)
@@ -199,44 +145,8 @@ class EmbeddedBrowserTab(QWidget):
 
         root.addWidget(self._viewport_host, 1)
 
-    def _open_tab_menu(self) -> None:
-        menu = QMenu(self)
-
-        act_ip = QAction(get_icon("globe", size=14), "Kiểm tra IP (Check IP)", menu)
-        act_ip.triggered.connect(lambda: self.check_proxy_requested.emit(self._profile.id))
-        menu.addAction(act_ip)
-
-        act_proxy = QAction(get_icon("sliders", size=14), "Sửa / Đổi Proxy nóng...", menu)
-        act_proxy.triggered.connect(lambda: self.edit_proxy_requested.emit(self._profile.id))
-        menu.addAction(act_proxy)
-
-        if self._embedder.is_available():
-            if self._is_embedded:
-                act_dock = QAction(get_icon("detach", size=14), "Tách ra cửa sổ nổi", menu)
-                act_dock.triggered.connect(self.detach)
-            else:
-                act_dock = QAction(get_icon("dock", size=14), "Gắn cửa sổ vào Tab", menu)
-                act_dock.triggered.connect(self.reattach)
-            menu.addAction(act_dock)
-
-        menu.addSeparator()
-        info_txt = self._profile.proxy.display_summary()
-        if self._last_stats_text:
-            info_txt = f"{info_txt} ({self._last_stats_text})"
-        act_info = QAction(info_txt, menu)
-        act_info.setEnabled(False)
-        menu.addAction(act_info)
-
-        pos = self.more_btn.mapToGlobal(QPoint(0, self.more_btn.height() + 2))
-        menu.exec(pos)
-
     def update_profile_info(self, profile: ProfileConfig) -> None:
         self._profile = profile
-        self.dot_label.setStyleSheet(f"color: {profile.color_tag}; font-size: 13px;")
-        self.name_label.setText(profile.name)
-        proxy_tag = profile.proxy.proxy_type.label if profile.proxy.is_active() else "Direct"
-        self.proxy_badge.setText(proxy_tag)
-        self.proxy_badge.setToolTip(profile.proxy.display_summary())
 
     def update_proxy_stats(self, stats: BridgeStats | None) -> None:
         if stats is None:
@@ -245,9 +155,22 @@ class EmbeddedBrowserTab(QWidget):
         kb_down = stats.bytes_received / 1024.0
         kb_up = stats.bytes_sent / 1024.0
         self._last_stats_text = f"Conn: {stats.active_connections} · ↓{kb_down:.0f}KB ↑{kb_up:.0f}KB"
-        self.proxy_badge.setToolTip(
-            f"{self._profile.proxy.display_summary()}\n{self._last_stats_text}"
-        )
+
+    def get_window_title(self) -> str:
+        """Read Chrome's live native window title (page title) if window handle is known."""
+        if not self._browser_win_id:
+            return ""
+        return self._embedder.get_window_title(self._browser_win_id)
+
+    def set_top_crop(self, top_crop_px: int) -> None:
+        """Update the cropped Chrome App-Mode titlebar height and immediately re-fit."""
+        crop = max(0, min(120, int(top_crop_px)))
+        if crop == self._top_crop_px:
+            return
+        self._top_crop_px = crop
+        if self._is_embedded and self._browser_win_id:
+            w, h = self._canvas.physical_size()
+            self._embedder.resize(self._browser_win_id, w, h, top_crop=crop)
 
     def attach_process(self, pid: int, wm_class: str = "") -> None:
         self._chrome_pid = pid
@@ -259,7 +182,7 @@ class EmbeddedBrowserTab(QWidget):
         else:
             self.status_title.setText(f"Chrome đang chạy ở chế độ cửa sổ nổi (PID {pid})")
             self.status_subtitle.setText(
-                "Bấm nút Reload Ext hoặc menu ⋯ phía trên để quản lý profile này."
+                "Chuột phải vào tên tab để F5, Reload Ext, Check IP hoặc Đổi Proxy."
             )
             if self._embedder.is_available():
                 self.reattach_big_btn.setVisible(True)
@@ -293,16 +216,27 @@ class EmbeddedBrowserTab(QWidget):
         self._stack.setCurrentIndex(1)
         container_id = int(self._canvas.winId())
         w, h = self._canvas.physical_size()
-        ok = self._embedder.embed(self._browser_win_id, container_id, w, h)
+        dpr = self._canvas.devicePixelRatioF() or 1.0
+        # On Windows, Chrome App Mode draws a ~32 logical px custom titlebar inside its client rect;
+        # Win32WindowEmbedder measures exact offset if available, then CDP calibrates pixel-perfectly.
+        initial_crop = self._top_crop_px
+        if initial_crop == 0 and sys.platform == "win32":
+            initial_crop = int(round(32 * dpr))
+
+        ok = self._embedder.embed(
+            self._browser_win_id, container_id, w, h, top_crop=initial_crop
+        )
         if ok:
             self._is_embedded = True
+            self._top_crop_px = initial_crop
             self.reattach_big_btn.setVisible(False)
             self._embedder.set_visible(self._browser_win_id, self._is_active_tab)
             if self._is_active_tab:
                 self._embedder.focus(self._browser_win_id)
             self.log_message.emit(
-                f"[{self._profile.name}] Đã nhúng cửa sổ Chrome (App Mode) vào Tab thành công."
+                f"[{self._profile.name}] Đã nhúng cửa sổ Chrome (App Mode toàn khung) vào Tab."
             )
+            self.embedded_ready.emit(self._profile.id)
         else:
             self._is_embedded = False
             self._stack.setCurrentIndex(0)

@@ -26,11 +26,14 @@ def qapp():
 
 
 def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path) -> None:
+    from PySide6.QtCore import Qt
+    from cmp_app.ui.main_window import _format_web_tab_title
+
     store = ConfigStore(data_dir=tmp_path)
     win = MainWindow(config_store=store)
     try:
         assert len(win._config.profiles) == 1
-        assert win.sidebar.add_btn.isEnabled()
+        assert win.dashboard_tab.add_btn.isEnabled()
 
         # Add profiles up to MAX_PROFILES (10)
         while len(win._config.profiles) < MAX_PROFILES:
@@ -40,7 +43,7 @@ def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path) -> None:
             )
         win._refresh_all_ui()
         assert len(win._config.profiles) == MAX_PROFILES
-        assert not win.sidebar.add_btn.isEnabled()
+        assert not win.dashboard_tab.add_btn.isEnabled()
 
         # ProfileDialog quick-paste test
         pm = ProxyBridgeManager()
@@ -63,17 +66,24 @@ def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path) -> None:
         assert sdlg.branch_edit.text() == "main"
         sdlg.close()
 
-        # Verify default Portrait mode at (0, 0), shrinkable <= 400px, and hidden overlay/log
-        assert win.minimumWidth() <= 400
+        # Verify frameless unified 34px tab bar, default Portrait at (0, 0), and hidden log
+        assert bool(win.windowFlags() & Qt.WindowType.FramelessWindowHint)
+        assert win.title_tab_bar.height() <= 36
+        assert win.minimumWidth() <= 380
         assert win.pos().x() == 0 and win.pos().y() == 0
         assert win._is_portrait is True
-        assert not win.sidebar.isVisible()
         assert not win.log_drawer.isVisible()
 
         win.toggle_orientation()
         assert win._is_portrait is False
         win.toggle_orientation()
         assert win._is_portrait is True
+
+        # Verify web-title tab label formatting
+        assert _format_web_tab_title("Tôn Thái", "Profile 1") == "Tôn Thái"
+        assert _format_web_tab_title("", "Profile 1") == "Profile 1"
+        assert _format_web_tab_title("about:blank", "Profile 1") == "Profile 1"
+        assert _format_web_tab_title("A" * 30, "Profile 1").endswith("…")
 
         # Verify custom app icon & SVG button icons render cleanly
         from cmp_app.ui.icons import get_app_icon, get_icon
@@ -86,6 +96,9 @@ def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path) -> None:
         assert not get_icon("more").isNull()
         assert not get_icon("portrait").isNull()
         assert not get_icon("landscape").isNull()
+        assert not get_icon("win_min").isNull()
+        assert not get_icon("win_max").isNull()
+        assert not get_icon("win_restore").isNull()
     finally:
         win.close()
 
@@ -116,7 +129,7 @@ def test_add_duplicate_persist_and_tab_close_button(
         qapp.processEvents()
 
         assert len(win._config.profiles) == 2
-        assert win.sidebar._list_layout.count() - 1 == 2
+        assert win.dashboard_tab._list_layout.count() == 2
         cloned = win._config.profiles[1]
         assert cloned.id != win._config.profiles[0].id
         assert cloned.name == "Profile 1 (Copy)"

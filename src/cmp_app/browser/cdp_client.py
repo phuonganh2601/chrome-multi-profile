@@ -295,6 +295,68 @@ class CdpClient:
                 pass
         return reloaded
 
+    def get_active_page_info(self) -> dict[str, str]:
+        """Return {'title', 'url', 'targetId'} for the active web page target."""
+        try:
+            targets = self.send("Target.getTargets", timeout=3.0).get("targetInfos") or []
+        except Exception:
+            return {}
+        for info in targets:
+            if info.get("type") != "page":
+                continue
+            url = str(info.get("url") or "")
+            if url.startswith(("chrome://", "chrome-extension://", "devtools://", "about:")):
+                continue
+            return {
+                "title": str(info.get("title") or "").strip(),
+                "url": url,
+                "targetId": str(info.get("targetId") or ""),
+            }
+        return {}
+
+    def measure_chrome_top_inset_px(self) -> int | None:
+        """Measure Chrome's internal App-Mode titlebar height in physical pixels via outerHeight - innerHeight."""
+        info = self.get_active_page_info()
+        target_id = info.get("targetId")
+        if not target_id:
+            return None
+        sid = ""
+        try:
+            attached = self.send(
+                "Target.attachToTarget",
+                {"targetId": target_id, "flatten": True},
+                timeout=3.0,
+            )
+            sid = str(attached.get("sessionId") or "")
+            if not sid:
+                return None
+            eval_res = self.send(
+                "Runtime.evaluate",
+                {
+                    "expression": (
+                        "Math.round(Math.max(0, (window.outerHeight - window.innerHeight)) "
+                        "* (window.devicePixelRatio || 1))"
+                    ),
+                    "returnByValue": True,
+                },
+                session_id=sid,
+                timeout=3.0,
+            )
+            val = (eval_res.get("result") or {}).get("value")
+            if isinstance(val, (int, float)):
+                inset = int(round(val))
+                if 0 <= inset <= 120:
+                    return inset
+        except Exception:
+            return None
+        finally:
+            if sid:
+                try:
+                    self.send("Target.detachFromTarget", {"sessionId": sid}, timeout=2.0)
+                except Exception:
+                    pass
+        return None
+
     def close_browser(self) -> None:
         try:
             self.send("Browser.close", timeout=3.0)

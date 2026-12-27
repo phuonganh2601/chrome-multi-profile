@@ -125,35 +125,93 @@ QComboBox QAbstractItemView {
     selection-background-color: #2563EB;
 }
 
-QTabWidget::pane {
-    border: 1px solid #334155;
-    border-radius: 6px;
+QWidget#FramelessRoot {
     background-color: #0F172A;
-    top: -1px;
-}
-QTabBar::tab {
-    background-color: #1E293B;
-    color: #94A3B8;
     border: 1px solid #334155;
+}
+QWidget#FramelessRoot[maximized="true"] {
+    border: none;
+}
+
+QPushButton[winCtrl="true"], QPushButton[winCtrl="close"] {
+    background-color: transparent;
+    border: none;
+    border-radius: 0px;
+    padding: 0px;
+    min-width: 0px;
+}
+QPushButton[winCtrl="true"]:hover {
+    background-color: #334155;
+}
+QPushButton[winCtrl="close"]:hover {
+    background-color: #DC2626;
+}
+QPushButton[winCtrl="true"]:pressed, QPushButton[winCtrl="close"]:pressed {
+    background-color: #475569;
+}
+
+QTabWidget::pane {
+    border: none;
+    border-top: 1px solid #334155;
+    background-color: #0F172A;
+}
+QTabWidget::tab-bar {
+    alignment: left;
+}
+QTabBar {
+    background-color: #1E293B;
+}
+QPushButton#PinnedHomeBtn {
+    background-color: #1E293B;
+    border: 1px solid transparent;
     border-bottom: none;
     border-top-left-radius: 6px;
     border-top-right-radius: 6px;
-    padding: 7px 12px;
-    margin-right: 3px;
+    margin-top: 2px;
+    margin-right: 2px;
+    padding: 0px;
+    min-width: 0px;
+}
+QPushButton#PinnedHomeBtn:hover {
+    background-color: #283548;
+}
+QPushButton#PinnedHomeBtn[active="true"] {
+    background-color: #0F172A;
+    border-color: #334155;
+    border-bottom: 2px solid #0F172A;
+}
+
+QTabBar::tab {
+    background-color: #1E293B;
+    color: #94A3B8;
+    border: 1px solid transparent;
+    border-bottom: none;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+    padding: 4px 7px;
+    margin-top: 2px;
+    margin-right: 2px;
+    height: 23px;
     font-weight: 500;
 }
 QTabBar::tab:selected {
     background-color: #0F172A;
     color: #F8FAFC;
-    border-color: #3B82F6;
+    border-color: #334155;
     border-bottom: 2px solid #0F172A;
+}
+QTabBar[homeActive="true"]::tab:selected {
+    background-color: #1E293B;
+    color: #94A3B8;
+    border-color: transparent;
+    border-bottom: none;
 }
 QTabBar::tab:hover:!selected {
     background-color: #283548;
     color: #E2E8F0;
 }
 QTabBar::scroller {
-    width: 36px;
+    width: 34px;
 }
 QTabBar QToolButton {
     background-color: #1E293B;

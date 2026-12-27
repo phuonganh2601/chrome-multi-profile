@@ -17,12 +17,29 @@ class WindowEmbedder(ABC):
         """Find the top-level native Chrome window ID for a launched profile."""
 
     @abstractmethod
-    def embed(self, browser_win_id: int, container_win_id: int, width: int, height: int) -> bool:
+    def embed(
+        self,
+        browser_win_id: int,
+        container_win_id: int,
+        width: int,
+        height: int,
+        top_crop: int = 0,
+    ) -> bool:
         """Reparent the Chrome window inside the given Qt container widget."""
 
     @abstractmethod
-    def resize(self, browser_win_id: int, width: int, height: int) -> None:
+    def resize(
+        self, browser_win_id: int, width: int, height: int, top_crop: int | None = None
+    ) -> None:
         """Synchronize the embedded Chrome window geometry with its container."""
+
+    def detect_top_inset(self, browser_win_id: int) -> int:
+        """Detect internal Chrome App-Mode titlebar height in physical pixels (0 if none)."""
+        return 0
+
+    def get_window_title(self, browser_win_id: int) -> str:
+        """Return the current native title of the Chrome window (page title)."""
+        return ""
 
     @abstractmethod
     def set_visible(self, browser_win_id: int, visible: bool) -> None:
@@ -50,10 +67,19 @@ class NullWindowEmbedder(WindowEmbedder):
     def find_browser_window(self, pid: int, wm_class: str = "") -> int | None:
         return None
 
-    def embed(self, browser_win_id: int, container_win_id: int, width: int, height: int) -> bool:
+    def embed(
+        self,
+        browser_win_id: int,
+        container_win_id: int,
+        width: int,
+        height: int,
+        top_crop: int = 0,
+    ) -> bool:
         return False
 
-    def resize(self, browser_win_id: int, width: int, height: int) -> None:
+    def resize(
+        self, browser_win_id: int, width: int, height: int, top_crop: int | None = None
+    ) -> None:
         pass
 
     def set_visible(self, browser_win_id: int, visible: bool) -> None:
