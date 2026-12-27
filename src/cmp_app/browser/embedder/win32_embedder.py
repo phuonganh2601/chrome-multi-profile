@@ -137,6 +137,47 @@ class Win32WindowEmbedder(WindowEmbedder):
         except Exception:
             return ""
 
+    def prepare_clip_container(self, container_win_id: int) -> None:
+        """Ensure a Qt container / scroll viewport clips child HWNDs cleanly."""
+        if not self.is_available() or not container_win_id:
+            return
+        user32 = self._user32
+        try:
+            cont_style = user32.GetWindowLongW(container_win_id, GWL_STYLE)
+            needed = WS_CLIPCHILDREN | WS_CLIPSIBLINGS
+            if (cont_style & needed) != needed:
+                user32.SetWindowLongW(container_win_id, GWL_STYLE, cont_style | needed)
+        except Exception:
+            pass
+
+    def _ensure_frameless_child_style(
+        self, browser_win_id: int, *, force_visible: bool | None = None
+    ) -> bool:
+        """Re-strip any Windows caption/frame bits that Chrome may re-apply after creation."""
+        user32 = self._user32
+        forbidden_mask = (
+            WS_POPUP
+            | WS_CAPTION
+            | WS_THICKFRAME
+            | WS_MINIMIZEBOX
+            | WS_MAXIMIZEBOX
+            | WS_SYSMENU
+            | WS_BORDER
+            | WS_DLGFRAME
+            | WS_MINIMIZE
+            | WS_MAXIMIZE
+        )
+        cur_style = user32.GetWindowLongW(browser_win_id, GWL_STYLE)
+        new_style = (cur_style & ~forbidden_mask) | WS_CHILD | WS_CLIPSIBLINGS
+        if force_visible is True:
+            new_style |= WS_VISIBLE
+        elif force_visible is False:
+            new_style &= ~WS_VISIBLE
+        if new_style != cur_style:
+            user32.SetWindowLongW(browser_win_id, GWL_STYLE, new_style)
+            return True
+        return False
+
     def embed(
         self,
         browser_win_id: int,
@@ -154,34 +195,12 @@ class Win32WindowEmbedder(WindowEmbedder):
                 orig_style = user32.GetWindowLongW(browser_win_id, GWL_STYLE)
                 orig_ex = user32.GetWindowLongW(browser_win_id, GWL_EXSTYLE)
                 self._saved_styles[browser_win_id] = (orig_style, orig_ex)
-            else:
-                orig_style = self._saved_styles[browser_win_id][0]
 
-            # Ensure container clips child HWND so negative-Y top_crop never bleeds onto tab bar
-            cont_style = user32.GetWindowLongW(container_win_id, GWL_STYLE)
-            if not (cont_style & WS_CLIPCHILDREN):
-                user32.SetWindowLongW(
-                    container_win_id, GWL_STYLE, cont_style | WS_CLIPCHILDREN | WS_CLIPSIBLINGS
-                )
-
-            strip_mask = (
-                WS_POPUP
-                | WS_CAPTION
-                | WS_THICKFRAME
-                | WS_MINIMIZEBOX
-                | WS_MAXIMIZEBOX
-                | WS_SYSMENU
-                | WS_BORDER
-                | WS_DLGFRAME
-                | WS_MINIMIZE
-                | WS_MAXIMIZE
-                | WS_VISIBLE
-            )
-            new_style = (orig_style & ~strip_mask) | WS_CHILD | WS_CLIPSIBLINGS
-            if visible:
-                new_style |= WS_VISIBLE
-            user32.SetWindowLongW(browser_win_id, GWL_STYLE, new_style)
+            self.prepare_clip_container(container_win_id)
+            self._ensure_frameless_child_style(browser_win_id, force_visible=visible)
             user32.SetParent(browser_win_id, container_win_id)
+            # Re-verify style after SetParent because Windows/Chrome can mutate style during reparent
+            self._ensure_frameless_child_style(browser_win_id, force_visible=visible)
 
             detected = self.detect_top_inset(browser_win_id)
             crop = max(0, int(detected if detected > 0 else top_crop))
@@ -209,9 +228,21 @@ class Win32WindowEmbedder(WindowEmbedder):
     ) -> None:
         if not self.is_available() or not self.is_window_alive(browser_win_id):
             return
+        style_fixed = self._ensure_frameless_child_style(browser_win_id)
+        existing_crop = self._top_crops.get(browser_win_id, 0)
         if top_crop is not None:
-            self._top_crops[browser_win_id] = max(0, int(top_crop))
+            candidate = max(0, int(top_crop))
+            # Never overwrite an active Windows titlebar crop with 0 from a premature hidden probe
+            if candidate > 0 or existing_crop == 0:
+                self._top_crops[browser_win_id] = candidate
+        if self._top_crops.get(browser_win_id, 0) == 0:
+            detected = self.detect_top_inset(browser_win_id)
+            if detected > 0:
+                self._top_crops[browser_win_id] = detected
         crop = self._top_crops.get(browser_win_id, 0)
+        flags = SWP_NOZORDER | SWP_NOACTIVATE
+        if style_fixed:
+            flags |= SWP_FRAMECHANGED
         self._user32.SetWindowPos(
             browser_win_id,
             0,
@@ -219,12 +250,14 @@ class Win32WindowEmbedder(WindowEmbedder):
             -crop,
             max(1, int(width)),
             max(1, int(height) + crop),
-            SWP_NOZORDER | SWP_NOACTIVATE,
+            flags,
         )
 
     def set_visible(self, browser_win_id: int, visible: bool) -> None:
         if not self.is_available() or not self.is_window_alive(browser_win_id):
             return
+        if visible:
+            self._ensure_frameless_child_style(browser_win_id, force_visible=True)
         self._user32.ShowWindow(browser_win_id, SW_SHOW if visible else SW_HIDE)
 
     def focus(self, browser_win_id: int) -> None:

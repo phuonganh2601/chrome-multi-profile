@@ -34,6 +34,9 @@ class WindowEmbedder(ABC):
     ) -> None:
         """Synchronize the embedded Chrome window geometry with its container."""
 
+    def prepare_clip_container(self, container_win_id: int) -> None:
+        """Ensure an ancestor container clips native embedded child windows."""
+
     def detect_top_inset(self, browser_win_id: int) -> int:
         """Detect internal Chrome App-Mode titlebar height in physical pixels (0 if none)."""
         return 0

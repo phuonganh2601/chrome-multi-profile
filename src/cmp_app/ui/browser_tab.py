@@ -165,12 +165,26 @@ class EmbeddedBrowserTab(QWidget):
     def set_top_crop(self, top_crop_px: int) -> None:
         """Update the cropped Chrome App-Mode titlebar height and immediately re-fit."""
         crop = max(0, min(120, int(top_crop_px)))
+        # On Windows, Chrome App Mode always draws an internal titlebar (~28-64px);
+        # ignore premature 0px readings from hidden/not-yet-laid-out windows.
+        if sys.platform == "win32" and crop < 16 and self._top_crop_px >= 16:
+            return
         if crop == self._top_crop_px:
             return
         self._top_crop_px = crop
         if self._is_embedded and self._browser_win_id:
             w, h = self._canvas.physical_size()
             self._embedder.resize(self._browser_win_id, w, h, top_crop=crop)
+
+    def _enforce_embedded_geometry(self) -> None:
+        """Re-apply frameless style & exact top_crop after Chrome finishes async frame setup."""
+        if not self._is_embedded or not self._browser_win_id:
+            return
+        detected = self._embedder.detect_top_inset(self._browser_win_id)
+        if detected >= 16:
+            self._top_crop_px = detected
+        w, h = self._canvas.physical_size()
+        self._embedder.resize(self._browser_win_id, w, h, top_crop=self._top_crop_px or None)
 
     def attach_process(self, pid: int, wm_class: str = "") -> None:
         self._chrome_pid = pid
@@ -242,6 +256,9 @@ class EmbeddedBrowserTab(QWidget):
                 f"[{self._profile.name}] Đã nhúng cửa sổ Chrome (App Mode toàn khung) vào Tab."
             )
             self.embedded_ready.emit(self._profile.id)
+            # Re-verify frameless style & crop after Chrome finishes its initial async paint
+            QTimer.singleShot(350, self._enforce_embedded_geometry)
+            QTimer.singleShot(1200, self._enforce_embedded_geometry)
         else:
             self._is_embedded = False
             self._stack.setCurrentIndex(0)
@@ -257,8 +274,7 @@ class EmbeddedBrowserTab(QWidget):
         if self._is_embedded and self._browser_win_id:
             self._embedder.set_visible(self._browser_win_id, active)
             if active:
-                w, h = self._canvas.physical_size()
-                self._embedder.resize(self._browser_win_id, w, h)
+                self._enforce_embedded_geometry()
                 if focus:
                     self._embedder.focus(self._browser_win_id)
 

@@ -1,8 +1,9 @@
-"""Frameless MainWindow with 42px unified title/tab bar, Portrait 480px default, and Landscape 3-pane mode."""
+"""Frameless MainWindow: 42px TabBar, Portrait 600px default, Landscape 1/3-screen horizontal scroll."""
 
 from __future__ import annotations
 
 import copy
+import sys
 import uuid
 from datetime import datetime
 
@@ -13,6 +14,7 @@ from PySide6.QtGui import (
     QColor,
     QKeySequence,
     QMouseEvent,
+    QResizeEvent,
     QShortcut,
 )
 from PySide6.QtWidgets import (
@@ -25,6 +27,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSplitter,
     QStackedWidget,
@@ -51,9 +54,9 @@ from cmp_app.ui.settings_dialog import SettingsDialog
 from cmp_app.ui.workers import FunctionWorker
 
 _RESIZE_MARGIN = 5
-PORTRAIT_DEFAULT_WIDTH = 480
-LANDSCAPE_MAX_PANES = 3
-LANDSCAPE_MAX_PANE_WIDTH = 480
+PORTRAIT_DEFAULT_WIDTH = 600
+LANDSCAPE_VISIBLE_PANES = 3
+_PANE_DIVIDER_PX = 2
 
 
 def _format_web_tab_title(web_title: str, fallback_name: str, max_len: int = 18) -> str:
@@ -124,7 +127,7 @@ class _UnifiedTabBar(QTabBar):
 
 
 class MainWindow(QMainWindow):
-    """Frameless desktop window: 42px unified bar, Portrait 480px default, Landscape up to 3x480px panes."""
+    """Frameless window: 42px TabBar, Portrait 600px default, Landscape 1/3-screen horizontal scroll."""
 
     def __init__(self, config_store: ConfigStore | None = None) -> None:
         super().__init__()
@@ -152,8 +155,6 @@ class MainWindow(QMainWindow):
 
         self._tabs_by_profile: dict[str, EmbeddedBrowserTab] = {}
         self._tab_page_titles: dict[str, str] = {}
-        self._mru_order: list[str] = []
-        self._landscape_visible_ids: list[str] = []
         self._workers: set[FunctionWorker] = set()
         self._pending_logs: list[str] = []
         self._is_portrait: bool = True
@@ -179,7 +180,7 @@ class MainWindow(QMainWindow):
     # --- Window Geometry & Frameless Window Controls ---
 
     def _apply_portrait_geometry(self) -> None:
-        """Default startup layout: 480px portrait window pinned at (0, 0), freely resizable."""
+        """Default startup layout: 600px portrait window pinned at (0, 0), freely resizable."""
         if self.isMaximized():
             self.showNormal()
         self._is_portrait = True
@@ -197,21 +198,30 @@ class MainWindow(QMainWindow):
         self._sync_browser_stage_layout(focus_profile_id=self._current_profile_id())
 
     def _apply_landscape_geometry(self) -> None:
-        """Landscape mode: up to 3 parallel panes side-by-side (each <= 480px, fits 1920x1080)."""
+        """Landscape mode: full available screen width so 3 panes (1/3 each) fit side-by-side + scroll."""
         if self.isMaximized():
             self.showNormal()
         self._is_portrait = False
         screen = QApplication.primaryScreen()
-        ideal_w = LANDSCAPE_MAX_PANES * LANDSCAPE_MAX_PANE_WIDTH + 16
         if screen is not None:
             avail = screen.availableGeometry()
-            target_w = min(ideal_w, avail.width())
-            target_h = min(920, avail.height())
-            self.resize(target_w, target_h)
+            self.resize(avail.width(), avail.height())
+            self.move(avail.x(), avail.y())
         else:
-            self.resize(ideal_w, 900)
+            self.resize(1920, 1020)
+            self.move(0, 0)
         self._sync_window_chrome_state()
         self._sync_browser_stage_layout(focus_profile_id=self._current_profile_id())
+
+    def landscape_pane_width(self) -> int:
+        """Compute exact 1/3 screen/viewport width (minus borders & dividers) for each Landscape pane."""
+        vp_w = self.browser_scroll.viewport().width()
+        if vp_w < 600:
+            screen = QApplication.primaryScreen()
+            avail_w = screen.availableGeometry().width() if screen is not None else self.width()
+            vp_w = max(900, min(self.width(), avail_w) - 8)
+        gaps = _PANE_DIVIDER_PX * (LANDSCAPE_VISIBLE_PANES - 1)
+        return max(300, (vp_w - gaps) // LANDSCAPE_VISIBLE_PANES)
 
     def toggle_orientation(self) -> None:
         if self._is_portrait:
@@ -292,6 +302,11 @@ class MainWindow(QMainWindow):
         elif ev.type() == QEvent.Type.WindowStateChange:
             QTimer.singleShot(0, self._sync_window_chrome_state)
         return super().event(ev)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if not self._is_portrait and not self._home_active and self._tabs_by_profile:
+            self._update_landscape_pane_widths()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -397,7 +412,7 @@ class MainWindow(QMainWindow):
 
         self._root_layout.addWidget(self.title_tab_bar)
 
-        # --- Full-height Workspace Stack (Page 0: Dashboard, Page 1: Multi-pane Browser Stage) ---
+        # --- Full-height Workspace Stack (Page 0: Dashboard, Page 1: Scrollable Browser Stage) ---
         self.vertical_splitter = QSplitter(Qt.Orientation.Vertical)
 
         self.page_stack = QStackedWidget()
@@ -419,14 +434,25 @@ class MainWindow(QMainWindow):
         self.dashboard_tab.edit_profile.connect(self.open_edit_profile_dialog)
         self.dashboard_tab.delete_profile.connect(self.delete_profile)
 
-        # Permanent stage hosting all EmbeddedBrowserTab instances without ever reparenting HWNDs
+        # Scrollable stage: Portrait shows 1 full-width tab (no scroll),
+        # Landscape shows all open tabs side-by-side at 1/3 screen width with horizontal scroll!
+        self.browser_scroll = QScrollArea()
+        self.browser_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.browser_scroll.setWidgetResizable(True)
+        self.browser_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.browser_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.browser_scroll.viewport().setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
+        self.browser_scroll.viewport().setStyleSheet("background-color: #0B1120;")
+        if self._embedder.is_available():
+            self._embedder.prepare_clip_container(int(self.browser_scroll.viewport().winId()))
+
         self.browser_stage = QWidget()
         self.browser_stage.setStyleSheet("background-color: #334155;")
         self.browser_stage_layout = QHBoxLayout(self.browser_stage)
         self.browser_stage_layout.setContentsMargins(0, 0, 0, 0)
         self.browser_stage_layout.setSpacing(0)
 
-        # Trailing spacer used ONLY in Landscape mode so 1-2 panes stay <= 480px wide
+        # Trailing spacer used ONLY in Landscape mode when < 3 panes are open
         self._stage_spacer = QWidget()
         self._stage_spacer.setStyleSheet("background-color: #0B1120;")
         self._stage_spacer.setMinimumWidth(0)
@@ -436,8 +462,10 @@ class MainWindow(QMainWindow):
         self._stage_spacer.setVisible(False)
         self.browser_stage_layout.addWidget(self._stage_spacer, 0)
 
+        self.browser_scroll.setWidget(self.browser_stage)
+
         self.page_stack.addWidget(self.dashboard_tab)
-        self.page_stack.addWidget(self.browser_stage)
+        self.page_stack.addWidget(self.browser_scroll)
 
         # Collapsible Activity Log drawer (hidden by default)
         self.log_drawer = QWidget()
@@ -489,7 +517,7 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+W"), self, activated=self._close_current_profile_tab)
         QShortcut(QKeySequence("Alt+Home"), self, activated=self.show_dashboard)
 
-    # --- Portrait / Landscape Multi-Pane Layout Engine ---
+    # --- Portrait / Landscape Horizontal-Scroll Layout Engine ---
 
     def _set_home_active_visual(self, active: bool) -> None:
         self._home_active = active
@@ -500,110 +528,95 @@ class MainWindow(QMainWindow):
         self.tab_bar.style().unpolish(self.tab_bar)
         self.tab_bar.style().polish(self.tab_bar)
 
-    def _promote_profile_visibility(self, profile_id: str) -> None:
-        """Record MRU focus and assign a slot in Landscape's 3-pane parallel view."""
-        if profile_id not in self._tabs_by_profile:
-            return
-        if profile_id in self._mru_order:
-            self._mru_order.remove(profile_id)
-        self._mru_order.insert(0, profile_id)
-
-        # Prune closed profiles first
-        self._landscape_visible_ids = [
-            pid for pid in self._landscape_visible_ids if pid in self._tabs_by_profile
-        ]
-        if profile_id in self._landscape_visible_ids:
-            return
-        if len(self._landscape_visible_ids) < LANDSCAPE_MAX_PANES:
-            self._landscape_visible_ids.append(profile_id)
-        else:
-            # Replace the least-recently-used visible slot in-place so other panes stay steady
-            def _mru_rank(pid: str) -> int:
-                return self._mru_order.index(pid) if pid in self._mru_order else 9999
-
-            lru_idx = max(
-                range(len(self._landscape_visible_ids)),
-                key=lambda i: _mru_rank(self._landscape_visible_ids[i]),
-            )
-            self._landscape_visible_ids[lru_idx] = profile_id
-
     def visible_profile_ids(self) -> list[str]:
-        """Return the ordered list of profile IDs currently displayed in the browser stage."""
+        """Return profile IDs currently visible in the browser stage."""
         if self._home_active or not self._tabs_by_profile:
             return []
-        active_pid = self._current_profile_id()
         if self._is_portrait:
+            active_pid = self._current_profile_id()
             return [active_pid] if active_pid in self._tabs_by_profile else []
+        # Landscape mode: all open profiles sit side-by-side inside the horizontal scroll area
+        return [
+            str(self.tab_bar.tabData(i))
+            for i in range(self.tab_bar.count())
+            if str(self.tab_bar.tabData(i) or "") in self._tabs_by_profile
+        ]
 
-        # Landscape mode: keep up to 3 open profiles simultaneously visible
-        vis = [pid for pid in self._landscape_visible_ids if pid in self._tabs_by_profile]
-        if active_pid and active_pid in self._tabs_by_profile and active_pid not in vis:
-            if len(vis) < LANDSCAPE_MAX_PANES:
-                vis.append(active_pid)
-            else:
-                vis[-1] = active_pid
-        for pid in self._mru_order:
-            if len(vis) >= LANDSCAPE_MAX_PANES:
-                break
-            if pid in self._tabs_by_profile and pid not in vis:
-                vis.append(pid)
-        for pid in self._tabs_by_profile:
-            if len(vis) >= LANDSCAPE_MAX_PANES:
-                break
-            if pid not in vis:
-                vis.append(pid)
-        self._landscape_visible_ids = vis[:LANDSCAPE_MAX_PANES]
-        return list(self._landscape_visible_ids)
+    def _update_landscape_pane_widths(self) -> None:
+        """Keep every Landscape pane equal to 1/3 viewport width (3 visible at once, rest scrollable)."""
+        pane_w = self.landscape_pane_width()
+        open_tabs = list(self._tabs_by_profile.values())
+        for tab in open_tabs:
+            tab.setMinimumWidth(pane_w)
+            tab.setMaximumWidth(pane_w)
+        # Only show trailing dark spacer when fewer than 3 panes are open
+        self._stage_spacer.setVisible(len(open_tabs) < LANDSCAPE_VISIBLE_PANES)
 
     def _sync_browser_stage_layout(self, focus_profile_id: str = "") -> None:
-        """Synchronize visible panes, <=480px Landscape caps, Chrome visibility, and tab accents."""
+        """Synchronize Portrait single-tab or Landscape 1/3-width scrollable strip."""
         if self._home_active or not self._tabs_by_profile:
             self.page_stack.setCurrentWidget(self.dashboard_tab)
             for tab in self._tabs_by_profile.values():
                 tab.setVisible(False)
                 tab.set_tab_active(False)
-            self._refresh_tab_parallel_highlights(set(), "")
+            self._refresh_tab_highlights("")
             return
 
-        vis_list = self.visible_profile_ids()
-        vis_set = set(vis_list)
-        if not vis_set:
-            self.show_dashboard()
-            return
+        if self._embedder.is_available():
+            self._embedder.prepare_clip_container(int(self.browser_scroll.viewport().winId()))
 
-        self.page_stack.setCurrentWidget(self.browser_stage)
-        self.browser_stage_layout.setSpacing(2 if len(vis_set) > 1 else 0)
-        # In Portrait mode the active tab fills full window width (user-resizable);
-        # in Landscape mode each pane is capped at <= 480px so trailing spacer absorbs extra width.
-        self._stage_spacer.setVisible(not self._is_portrait)
+        self.page_stack.setCurrentWidget(self.browser_scroll)
 
-        primary_pid = focus_profile_id if focus_profile_id in vis_set else (vis_list[0] if vis_list else "")
-
-        for pid, tab in self._tabs_by_profile.items():
-            if pid in vis_set:
-                if self._is_portrait:
+        if self._is_portrait:
+            active_pid = focus_profile_id or self._current_profile_id()
+            if active_pid not in self._tabs_by_profile:
+                self.show_dashboard()
+                return
+            self.browser_scroll.setHorizontalScrollBarPolicy(
+                Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+            )
+            self.browser_stage_layout.setSpacing(0)
+            self._stage_spacer.setVisible(False)
+            for pid, tab in self._tabs_by_profile.items():
+                if pid == active_pid:
                     tab.setMinimumWidth(0)
                     tab.setMaximumWidth(16777215)
+                    tab.setVisible(True)
+                    tab.set_tab_active(True, focus=True)
                 else:
-                    tab.setMinimumWidth(260)
-                    tab.setMaximumWidth(LANDSCAPE_MAX_PANE_WIDTH)
-                tab.setVisible(True)
-                tab.set_tab_active(True, focus=(pid == primary_pid))
-            else:
-                tab.setVisible(False)
-                tab.set_tab_active(False)
+                    tab.setVisible(False)
+                    tab.set_tab_active(False)
+            self._refresh_tab_highlights(active_pid)
+            return
 
-        self._refresh_tab_parallel_highlights(vis_set, primary_pid)
+        # Landscape mode: 1/3 screen width per pane + horizontal scrollbar for 4+ open windows
+        self.browser_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        self.browser_stage_layout.setSpacing(_PANE_DIVIDER_PX)
+        self._update_landscape_pane_widths()
 
-    def _refresh_tab_parallel_highlights(self, visible_set: set[str], primary_pid: str) -> None:
-        """Highlight secondary simultaneously-visible tabs in Landscape mode so users see active panes."""
+        primary_pid = focus_profile_id or self._current_profile_id()
+        for pid, tab in self._tabs_by_profile.items():
+            tab.setVisible(True)
+            tab.set_tab_active(True, focus=(pid == primary_pid))
+
+        self._refresh_tab_highlights(primary_pid)
+
+        if primary_pid and primary_pid in self._tabs_by_profile:
+            target_tab = self._tabs_by_profile[primary_pid]
+            QTimer.singleShot(
+                0, lambda t=target_tab: self.browser_scroll.ensureWidgetVisible(t, 0, 0)
+            )
+
+    def _refresh_tab_highlights(self, primary_pid: str) -> None:
         for i in range(self.tab_bar.count()):
             pid = str(self.tab_bar.tabData(i) or "")
             if self._home_active:
                 self.tab_bar.setTabTextColor(i, QColor("#94A3B8"))
             elif pid == primary_pid:
                 self.tab_bar.setTabTextColor(i, QColor("#F8FAFC"))
-            elif pid in visible_set and not self._is_portrait:
+            elif not self._is_portrait:
                 self.tab_bar.setTabTextColor(i, QColor("#93C5FD"))
             else:
                 self.tab_bar.setTabTextColor(i, QColor("#94A3B8"))
@@ -775,8 +788,6 @@ class MainWindow(QMainWindow):
         tip_lines.append(f"Proxy: {prof.proxy.display_summary()}")
         if tab is not None and tab.last_stats_text:
             tip_lines.append(tab.last_stats_text)
-        if not self._is_portrait and profile_id in self._landscape_visible_ids:
-            tip_lines.append("Đang hiển thị song song (chế độ ngang)")
         tip_lines.append("(Chuột phải để F5 / Reload Ext / Check IP / Đổi Proxy)")
         self.tab_bar.setTabToolTip(idx, "\n".join(tip_lines))
 
@@ -837,7 +848,12 @@ class MainWindow(QMainWindow):
 
             def _apply(inset: int | None) -> None:
                 tab_ref = self._tabs_by_profile.get(profile_id)
-                if tab_ref is not None and inset is not None and inset >= 0:
+                if tab_ref is None or inset is None:
+                    return
+                # On Windows, ignore premature 0px readings before Chrome lays out its frame
+                if sys.platform == "win32" and inset < 16:
+                    return
+                if inset >= 0:
                     tab_ref.set_top_crop(inset)
 
             self._run_worker(
@@ -1084,10 +1100,6 @@ class MainWindow(QMainWindow):
 
     def _remove_browser_tab(self, profile_id: str) -> None:
         self._tab_page_titles.pop(profile_id, None)
-        if profile_id in self._mru_order:
-            self._mru_order.remove(profile_id)
-        if profile_id in self._landscape_visible_ids:
-            self._landscape_visible_ids.remove(profile_id)
 
         idx = self._tab_index_for_profile(profile_id)
         if idx >= 0:
@@ -1116,7 +1128,6 @@ class MainWindow(QMainWindow):
             self.show_dashboard()
             return
         self._set_home_active_visual(False)
-        self._promote_profile_visibility(pid)
         self._sync_browser_stage_layout(focus_profile_id=pid)
 
     def _on_profile_tab_clicked(self, index: int) -> None:
@@ -1130,7 +1141,7 @@ class MainWindow(QMainWindow):
         if not self._home_active:
             self._activate_profile_tab(index)
 
-    # --- Page Reload, Extension Reload & GitHub Pull ---
+    # --- Page Reload, Extension Reload & GitHub Pull (with clear Popup feedback) ---
 
     def reload_profile_page(self, profile_id: str) -> None:
         prof = self._find_profile(profile_id)
@@ -1146,7 +1157,9 @@ class MainWindow(QMainWindow):
 
         def _done(res: tuple[bool, str]) -> None:
             ok, msg = res
-            if not ok:
+            if ok:
+                QMessageBox.information(self, f"Reload Extension — {prof.name}", msg)
+            else:
                 QMessageBox.warning(self, f"Reload Extension — {prof.name}", msg)
             self._refresh_all_ui()
 
@@ -1160,19 +1173,43 @@ class MainWindow(QMainWindow):
     def reload_all_extensions(self) -> None:
         running = self._browser_manager.list_running_ids()
         if not running:
-            self.append_log("Không có profile nào đang chạy để reload extension.")
+            msg = "Hiện chưa có profile nào đang chạy để reload extension."
+            self.append_log(msg)
+            self.dashboard_tab.set_sync_feedback(msg, state="info")
+            QMessageBox.information(self, "Reload All Extensions", msg)
             return
+
+        self.dashboard_tab.set_reload_all_busy(True)
+        self.dashboard_tab.set_sync_feedback(
+            f"Đang reload extension cho {len(running)} profile đang chạy...", state="info"
+        )
         self.append_log(f"Đang reload extension cho {len(running)} profile đang chạy...")
 
         def _done(results: dict[str, tuple[bool, str]]) -> None:
+            self.dashboard_tab.set_reload_all_busy(False)
             ok_cnt = sum(1 for ok, _ in results.values() if ok)
-            self.append_log(
-                f"Hoàn tất reload extension: {ok_cnt}/{len(results)} profile thành công."
-            )
+            total = len(results)
+            now_str = datetime.now().strftime("%H:%M:%S")
+            summary = f"Hoàn tất reload extension: {ok_cnt}/{total} profile thành công ({now_str})."
+            self.append_log(summary)
+            failed_lines = [msg for ok, msg in results.values() if not ok]
+            if failed_lines:
+                self.dashboard_tab.set_sync_feedback(summary, state="error")
+                QMessageBox.warning(
+                    self,
+                    "Reload All Extensions",
+                    summary + "\n\nChi tiết lỗi:\n" + "\n".join(failed_lines),
+                )
+            else:
+                self.dashboard_tab.set_sync_feedback(summary, state="ok")
+                QMessageBox.information(self, "Reload All Extensions", summary)
             self._refresh_all_ui()
 
         def _err(err: str) -> None:
+            self.dashboard_tab.set_reload_all_busy(False)
+            self.dashboard_tab.set_sync_feedback(f"Reload All lỗi: {err}", state="error")
             self.append_log(f"[Lỗi] Reload All thất bại: {err}")
+            QMessageBox.warning(self, "Reload All Extensions", f"Reload All thất bại:\n{err}")
 
         self._run_worker(
             self._browser_manager.reload_all_extensions,
@@ -1191,7 +1228,10 @@ class MainWindow(QMainWindow):
             self.open_settings_dialog()
             return
 
-        self.dashboard_tab.pull_reload_btn.setEnabled(False)
+        self.dashboard_tab.set_pull_busy(True)
+        self.dashboard_tab.set_sync_feedback(
+            "Đang kết nối GitHub & kéo phiên bản extension mới nhất...", state="info"
+        )
         self.append_log("Đang pull phiên bản extension mới nhất từ GitHub...")
 
         def _task() -> tuple[SyncResult, dict[str, tuple[bool, str]]]:
@@ -1202,29 +1242,71 @@ class MainWindow(QMainWindow):
             return sync_res, reload_res
 
         def _done(payload: tuple[SyncResult, dict[str, tuple[bool, str]]]) -> None:
-            self.dashboard_tab.pull_reload_btn.setEnabled(True)
+            self.dashboard_tab.set_pull_busy(False)
             sync_res, reload_res = payload
+            now_str = datetime.now().strftime("%H:%M:%S")
             for line in sync_res.logs:
                 self.append_log(f"  [git] {line}")
+
             if not sync_res.ok:
-                self.append_log(f"[Lỗi] Pull GitHub thất bại: {sync_res.error}")
-                QMessageBox.warning(self, "Pull GitHub thất bại", sync_res.error)
-            else:
-                info = sync_res.extension_info
-                ver_txt = f"{info.name} v{info.version}" if info else "Extension"
-                self.append_log(
-                    f"[OK] Pull GitHub thành công: {ver_txt} ({sync_res.new_commit})."
+                err_txt = sync_res.error or "Không rõ nguyên nhân."
+                self.append_log(f"[Lỗi] Pull GitHub thất bại: {err_txt}")
+                self.dashboard_tab.set_sync_feedback(
+                    f"Pull thất bại lúc {now_str}: {err_txt}", state="error"
                 )
-                if reload_res:
-                    ok_cnt = sum(1 for ok, _ in reload_res.values() if ok)
-                    self.append_log(
-                        f"Đã tự động reload extension cho {ok_cnt}/{len(reload_res)} profile đang chạy."
-                    )
+                QMessageBox.warning(self, "Pull Extension thất bại", err_txt)
+                self._refresh_all_ui()
+                return
+
+            info = sync_res.extension_info
+            ver_txt = f"{info.name} v{info.version}" if info and info.valid else "Extension"
+            if sync_res.changed and sync_res.old_commit:
+                git_status = f"Đã cập nhật mới: {sync_res.old_commit} → {sync_res.new_commit}"
+            elif sync_res.changed:
+                git_status = f"Đã tải bản mới: {sync_res.new_commit}"
+            else:
+                git_status = f"Đã ở phiên bản mới nhất ({sync_res.new_commit})"
+
+            lines = [
+                f"{ver_txt}",
+                f"Trạng thái Git: {git_status}",
+            ]
+            if sync_res.commit_message:
+                lines.append(f"Commit: {sync_res.commit_message}")
+
+            failed_reloads: list[str] = []
+            if reload_res:
+                ok_cnt = sum(1 for ok, _ in reload_res.values() if ok)
+                lines.append(
+                    f"Reload Extension: {ok_cnt}/{len(reload_res)} profile đang chạy thành công."
+                )
+                failed_reloads = [msg for ok, msg in reload_res.values() if not ok]
+                if failed_reloads:
+                    lines.append("\nLỗi reload:\n" + "\n".join(failed_reloads))
+            else:
+                lines.append("Reload Extension: Chưa có profile nào đang chạy.")
+
+            banner_txt = f"[{now_str}] {ver_txt} · {git_status}"
+            if reload_res:
+                ok_cnt = sum(1 for ok, _ in reload_res.values() if ok)
+                banner_txt += f" · Reload {ok_cnt}/{len(reload_res)}"
+
+            self.append_log(f"[OK] {banner_txt}")
+            self.dashboard_tab.set_sync_feedback(
+                banner_txt, state="error" if failed_reloads else "ok"
+            )
             self._refresh_all_ui()
 
+            if failed_reloads:
+                QMessageBox.warning(self, "Pull & Reload hoàn tất (có cảnh báo)", "\n".join(lines))
+            else:
+                QMessageBox.information(self, "Pull & Reload thành công", "\n".join(lines))
+
         def _err(err: str) -> None:
-            self.dashboard_tab.pull_reload_btn.setEnabled(True)
+            self.dashboard_tab.set_pull_busy(False)
+            self.dashboard_tab.set_sync_feedback(f"Pull & Reload lỗi: {err}", state="error")
             self.append_log(f"[Lỗi] Pull & Reload thất bại: {err}")
+            QMessageBox.warning(self, "Pull & Reload thất bại", str(err))
 
         self._run_worker(_task, on_ok=_done, on_err=_err)
 

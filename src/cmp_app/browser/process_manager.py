@@ -279,7 +279,7 @@ class BrowserProcessManager:
                 if start_hidden:
                     # Keep unattached Chrome off-screen until reparented into its Qt tab
                     cmd.append("--window-position=-32000,-32000")
-                    cmd.append("--window-size=480,820")
+                    cmd.append("--window-size=600,840")
                 if sys.platform.startswith("linux"):
                     cmd.append("--ozone-platform=x11")
                     cmd.append(f"--class={wm_class}")

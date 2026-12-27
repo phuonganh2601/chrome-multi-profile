@@ -66,44 +66,57 @@ def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path) -> None:
         assert sdlg.branch_edit.text() == "main"
         sdlg.close()
 
-        # Verify frameless 42px TabBar, Windows-11 46x41 controls, Portrait 480px at (0, 0)
+        # Verify frameless 42px TabBar, Windows-11 46x41 controls, Portrait 600px at (0, 0)
         assert bool(win.windowFlags() & Qt.WindowType.FramelessWindowHint)
         assert win.title_tab_bar.height() == 42
         assert win.min_btn.width() > win.min_btn.height()
         assert win.max_btn.width() == 46 and win.close_btn.width() == 46
         assert win.minimumWidth() <= 380
-        assert win.width() == 480
+        assert win.width() == 600
         assert win.pos().x() == 0 and win.pos().y() == 0
         assert win._is_portrait is True
         assert not win.log_drawer.isVisible()
 
-        # Open 4 profile tabs and verify Portrait (1 pane) vs Landscape (up to 3 parallel panes <= 480px)
+        # Open 4 profile tabs: Portrait shows 1 full-width tab, Landscape shows all 4 at 1/3 width + H-scroll
         p_ids = [p.id for p in win._config.profiles[:4]]
         for p in win._config.profiles[:4]:
             win._register_browser_tab(p)
         win.tab_bar.setCurrentIndex(0)
         win._activate_profile_tab(0)
         assert win.visible_profile_ids() == [p_ids[0]]
-        assert win._tabs_by_profile[p_ids[0]].maximumWidth() > 480  # freely resizable in portrait
+        assert win._tabs_by_profile[p_ids[0]].maximumWidth() > 600  # freely resizable in portrait
+        assert (
+            win.browser_scroll.horizontalScrollBarPolicy()
+            == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
 
         win.toggle_orientation()
         assert win._is_portrait is False
-        assert len(win.visible_profile_ids()) == 3
-        for pid in win.visible_profile_ids():
-            assert win._tabs_by_profile[pid].maximumWidth() == 480
+        assert (
+            win.browser_scroll.horizontalScrollBarPolicy()
+            == Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        expected_pane_w = win.landscape_pane_width()
+        assert len(win.visible_profile_ids()) == 4
+        for pid in p_ids:
+            assert win._tabs_by_profile[pid].minimumWidth() == expected_pane_w
+            assert win._tabs_by_profile[pid].maximumWidth() == expected_pane_w
 
-        # Clicking the 4th tab replaces the least-recently-used slot, keeping max 3 visible
+        # Switch back to Portrait -> returns to 600px at (0, 0) with 1 visible pane
         win.tab_bar.setCurrentIndex(3)
         win._activate_profile_tab(3)
-        vis_after_4th = win.visible_profile_ids()
-        assert len(vis_after_4th) == 3
-        assert p_ids[3] in vis_after_4th
-
-        # Switch back to Portrait -> returns to 480px at (0, 0) with 1 visible pane
         win.toggle_orientation()
         assert win._is_portrait is True
-        assert win.width() == 480
+        assert win.width() == 600
         assert win.visible_profile_ids() == [p_ids[3]]
+
+        # Verify Pull/Reload live status banner helpers
+        win.dashboard_tab.set_pull_busy(True)
+        assert not win.dashboard_tab.pull_reload_btn.isEnabled()
+        win.dashboard_tab.set_sync_feedback("Đã cập nhật mới", state="ok")
+        assert win.dashboard_tab.sync_feedback_lbl.text() == "Đã cập nhật mới"
+        win.dashboard_tab.set_pull_busy(False)
+        assert win.dashboard_tab.pull_reload_btn.isEnabled()
 
         # Clean up test-registered tabs
         for pid in list(win._tabs_by_profile.keys()):

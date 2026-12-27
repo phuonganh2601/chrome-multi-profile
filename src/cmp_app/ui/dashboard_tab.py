@@ -142,6 +142,15 @@ class DashboardTab(QWidget):
         row2.addWidget(self.log_btn)
         ac_lay.addLayout(row2)
 
+        self.sync_feedback_lbl = QLabel("")
+        self.sync_feedback_lbl.setWordWrap(True)
+        self.sync_feedback_lbl.setVisible(False)
+        self.sync_feedback_lbl.setStyleSheet(
+            "font-size: 12px; padding: 6px 8px; border-radius: 6px; "
+            "background-color: #0F172A; color: #93C5FD; border: 1px solid #1E3A8A;"
+        )
+        ac_lay.addWidget(self.sync_feedback_lbl)
+
         root.addWidget(actions_card)
 
         # --- Compact Status Strip (Extension + Running + OS) ---
@@ -199,13 +208,38 @@ class DashboardTab(QWidget):
         self._scroll.setWidget(self._content)
         outer.addWidget(self._scroll)
 
+    def set_pull_busy(self, busy: bool) -> None:
+        self.pull_reload_btn.setEnabled(not busy)
+        self.pull_reload_btn.setText("Đang pull..." if busy else "Pull && Reload")
+
+    def set_reload_all_busy(self, busy: bool) -> None:
+        self.reload_all_btn.setEnabled(not busy)
+        self.reload_all_btn.setText("Đang reload..." if busy else "Reload All")
+
+    def set_sync_feedback(self, message: str, *, state: str = "info") -> None:
+        """Display a live status banner right under the Pull & Reload action buttons."""
+        if not message:
+            self.sync_feedback_lbl.setVisible(False)
+            return
+        styles = {
+            "info": "background-color: #0F172A; color: #93C5FD; border: 1px solid #1E3A8A;",
+            "ok": "background-color: #064E3B; color: #A7F3D0; border: 1px solid #059669;",
+            "error": "background-color: #450A0A; color: #FCA5A5; border: 1px solid #DC2626;",
+        }
+        style = styles.get(state, styles["info"])
+        self.sync_feedback_lbl.setStyleSheet(
+            f"font-size: 12px; padding: 6px 8px; border-radius: 6px; {style}"
+        )
+        self.sync_feedback_lbl.setText(message)
+        self.sync_feedback_lbl.setVisible(True)
+
     def set_orientation_state(self, is_portrait: bool) -> None:
         if is_portrait:
             self.layout_btn.setIcon(get_icon("landscape", size=15))
-            self.layout_btn.setToolTip("Chuyển sang chế độ Ngang (Landscape)")
+            self.layout_btn.setToolTip("Chuyển sang chế độ Ngang (mỗi cửa sổ 1/3 màn hình, có cuộn ngang)")
         else:
             self.layout_btn.setIcon(get_icon("portrait", size=15))
-            self.layout_btn.setToolTip("Chuyển về chế độ Dọc (Portrait tại góc 0,0)")
+            self.layout_btn.setToolTip("Chuyển về chế độ Dọc (600px tại góc 0,0)")
 
     def set_log_checked(self, visible: bool) -> None:
         self.log_btn.blockSignals(True)

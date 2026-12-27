@@ -291,6 +291,24 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
     height: 0px;
 }
 
+QScrollBar:horizontal {
+    background: #0F172A;
+    height: 10px;
+    margin: 0px;
+    border-top: 1px solid #1E293B;
+}
+QScrollBar::handle:horizontal {
+    background: #475569;
+    border-radius: 5px;
+    min-width: 40px;
+}
+QScrollBar::handle:horizontal:hover {
+    background: #64748B;
+}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+    width: 0px;
+}
+
 QSplitter::handle {
     background-color: #1E293B;
 }
