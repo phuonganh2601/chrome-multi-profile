@@ -58,7 +58,7 @@ class ProfileCardWidget(QFrame):
         btn.setProperty("iconOnly", "true")
         if variant:
             btn.setProperty("variant", variant)
-        btn.setFixedSize(32, 30)
+        btn.setFixedSize(32, 32)
         btn.setToolTip(tooltip)
         return btn
 
@@ -93,7 +93,7 @@ class ProfileCardWidget(QFrame):
         proxy_lbl.setWordWrap(True)
         layout.addWidget(proxy_lbl)
 
-        # Action buttons row
+        # Action buttons row (all exactly 32px high)
         btns = QHBoxLayout()
         btns.setSpacing(5)
 
@@ -103,6 +103,7 @@ class ProfileCardWidget(QFrame):
         open_btn = QPushButton("Xem Tab" if is_running else "Mở")
         open_btn.setIcon(get_icon("tab" if is_running else "play", size=14))
         open_btn.setIconSize(QSize(14, 14))
+        open_btn.setFixedHeight(32)
         open_btn.setProperty("variant", "success" if is_running else "primary")
         open_btn.setEnabled(not is_starting)
         open_btn.clicked.connect(lambda: self.start_or_focus_clicked.emit(self.profile.id))
@@ -164,6 +165,7 @@ class ProfileSidebar(QWidget):
         self.add_btn = QPushButton("Thêm")
         self.add_btn.setIcon(get_icon("plus", size=14))
         self.add_btn.setIconSize(QSize(14, 14))
+        self.add_btn.setFixedSize(84, 30)
         self.add_btn.setProperty("variant", "primary")
         self.add_btn.clicked.connect(self.add_profile_clicked.emit)
         header.addWidget(self.add_btn)

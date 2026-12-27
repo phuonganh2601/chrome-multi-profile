@@ -91,6 +91,8 @@ class EmbeddedBrowserTab(QWidget):
         btn = QPushButton(text)
         btn.setIcon(get_icon(icon_name, size=14))
         btn.setIconSize(QSize(14, 14))
+        btn.setProperty("compact", "true")
+        btn.setFixedSize(114, 28)
         btn.setToolTip(tooltip)
         if variant:
             btn.setProperty("variant", variant)

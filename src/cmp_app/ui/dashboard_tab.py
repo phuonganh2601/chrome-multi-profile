@@ -85,43 +85,45 @@ class DashboardTab(QWidget):
         ac_title.setStyleSheet("font-weight: 600; font-size: 14px;")
         ac_layout.addWidget(ac_title)
 
-        row = QHBoxLayout()
-        row.setSpacing(10)
+        actions_grid = QGridLayout()
+        actions_grid.setSpacing(10)
+        for col in range(3):
+            actions_grid.setColumnStretch(col, 1)
 
         def _btn(text: str, icon_name: str, variant: str = "") -> QPushButton:
             b = QPushButton(text)
             b.setIcon(get_icon(icon_name, size=15))
             b.setIconSize(QSize(15, 15))
+            b.setFixedHeight(38)
             if variant:
                 b.setProperty("variant", variant)
             return b
 
         btn_pull = _btn("Pull GitHub && Reload All", "git_pull", "primary")
         btn_pull.clicked.connect(self.pull_and_reload_clicked.emit)
-        row.addWidget(btn_pull)
+        actions_grid.addWidget(btn_pull, 0, 0)
 
         btn_reload = _btn("Reload All Extensions", "refresh")
         btn_reload.clicked.connect(self.reload_all_clicked.emit)
-        row.addWidget(btn_reload)
+        actions_grid.addWidget(btn_reload, 0, 1)
 
         btn_start_all = _btn("Mở tất cả Profile", "play", "success")
         btn_start_all.clicked.connect(self.start_all_clicked.emit)
-        row.addWidget(btn_start_all)
+        actions_grid.addWidget(btn_start_all, 0, 2)
 
         btn_stop_all = _btn("Đóng tất cả", "stop", "danger")
         btn_stop_all.clicked.connect(self.stop_all_clicked.emit)
-        row.addWidget(btn_stop_all)
+        actions_grid.addWidget(btn_stop_all, 1, 0)
 
         btn_add = _btn("Thêm Profile", "plus")
         btn_add.clicked.connect(self.add_profile_clicked.emit)
-        row.addWidget(btn_add)
+        actions_grid.addWidget(btn_add, 1, 1)
 
         btn_settings = _btn("Cài đặt GitHub && Chrome", "settings")
         btn_settings.clicked.connect(self.open_settings_clicked.emit)
-        row.addWidget(btn_settings)
+        actions_grid.addWidget(btn_settings, 1, 2)
 
-        row.addStretch()
-        ac_layout.addLayout(row)
+        ac_layout.addLayout(actions_grid)
         root.addWidget(actions_card)
 
         tips = QFrame()

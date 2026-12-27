@@ -12,8 +12,8 @@ jobs:
   test-linux:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install Qt XCB runtime deps
@@ -35,15 +35,17 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
-            artifact_name: ChromeMultiProfile-linux-x64
+            artifact_name: ChromeMultiProfile-linux-x64.tar.gz
             artifact_path: dist/ChromeMultiProfile-linux-x64.tar.gz
+            archive_artifact: false
           - os: windows-latest
             artifact_name: ChromeMultiProfile-windows-x64
             artifact_path: dist/ChromeMultiProfile
+            archive_artifact: true
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Build on Linux
@@ -53,7 +55,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: cmd
         run: scripts\build_windows.bat --no-zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact_name }}
           path: ${{ matrix.artifact_path }}
+          archive: ${{ matrix.archive_artifact }}

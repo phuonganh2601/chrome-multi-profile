@@ -24,7 +24,7 @@ QPushButton {
     color: #F8FAFC;
     border: 1px solid #475569;
     border-radius: 6px;
-    padding: 6px 12px;
+    padding: 5px 12px;
     font-weight: 500;
 }
 QPushButton:hover {
@@ -70,17 +70,19 @@ QPushButton[variant="danger"]:hover {
 QPushButton[variant="ghost"] {
     background-color: transparent;
     border: 1px solid #334155;
-    padding: 4px 8px;
+    padding: 4px 10px;
 }
 QPushButton[variant="ghost"]:hover {
     background-color: #1E293B;
     border-color: #475569;
 }
 
+QPushButton[compact="true"] {
+    padding: 3px 8px;
+}
+
 QPushButton[iconOnly="true"] {
-    padding: 4px;
-    min-width: 30px;
-    min-height: 28px;
+    padding: 0px;
 }
 
 QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextEdit {

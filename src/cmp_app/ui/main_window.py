@@ -75,11 +75,20 @@ class MainWindow(QMainWindow):
         self.append_log("Ứng dụng Chrome Multi-Profile Manager đã sẵn sàng.")
 
     def _make_tb_btn(
-        self, text: str, icon_name: str, *, variant: str = "", checkable: bool = False
+        self,
+        text: str,
+        icon_name: str,
+        *,
+        variant: str = "",
+        checkable: bool = False,
+        fixed_width: int = 0,
     ) -> QPushButton:
         btn = QPushButton(text)
         btn.setIcon(get_icon(icon_name, size=15))
         btn.setIconSize(QSize(15, 15))
+        btn.setFixedHeight(32)
+        if fixed_width > 0:
+            btn.setFixedWidth(fixed_width)
         if variant:
             btn.setProperty("variant", variant)
         if checkable:
@@ -93,12 +102,13 @@ class MainWindow(QMainWindow):
 
         self.ext_pill = QLabel("Extension: Chưa sẵn sàng")
         self.ext_pill.setProperty("role", "pill_warn")
+        self.ext_pill.setFixedHeight(32)
         tb.addWidget(self.ext_pill)
 
         tb.addSeparator()
 
         self.pull_reload_btn = self._make_tb_btn(
-            "Pull GitHub && Reload All", "git_pull", variant="primary"
+            "Pull GitHub && Reload All", "git_pull", variant="primary", fixed_width=192
         )
         self.pull_reload_btn.setToolTip(
             "Pull phiên bản mới nhất từ Private GitHub và reload extension trên toàn bộ profile đang chạy"
@@ -106,18 +116,24 @@ class MainWindow(QMainWindow):
         self.pull_reload_btn.clicked.connect(self.pull_github_and_reload_all)
         tb.addWidget(self.pull_reload_btn)
 
-        self.reload_all_btn = self._make_tb_btn("Reload All Ext", "refresh")
+        self.reload_all_btn = self._make_tb_btn(
+            "Reload All Ext", "refresh", fixed_width=142
+        )
         self.reload_all_btn.setToolTip("Reload thư mục extension chung cho tất cả profile đang chạy")
         self.reload_all_btn.clicked.connect(self.reload_all_extensions)
         tb.addWidget(self.reload_all_btn)
 
         tb.addSeparator()
 
-        self.start_all_btn = self._make_tb_btn("Mở tất cả", "play", variant="success")
+        self.start_all_btn = self._make_tb_btn(
+            "Mở tất cả", "play", variant="success", fixed_width=114
+        )
         self.start_all_btn.clicked.connect(self.start_all_profiles)
         tb.addWidget(self.start_all_btn)
 
-        self.stop_all_btn = self._make_tb_btn("Đóng tất cả", "stop", variant="danger")
+        self.stop_all_btn = self._make_tb_btn(
+            "Đóng tất cả", "stop", variant="danger", fixed_width=114
+        )
         self.stop_all_btn.clicked.connect(self.stop_all_profiles)
         tb.addWidget(self.stop_all_btn)
 
@@ -127,17 +143,21 @@ class MainWindow(QMainWindow):
         )
         tb.addWidget(spacer)
 
-        self.toggle_sidebar_btn = self._make_tb_btn("Profiles", "sidebar", checkable=True)
+        self.toggle_sidebar_btn = self._make_tb_btn(
+            "Profiles", "sidebar", checkable=True, fixed_width=94
+        )
         self.toggle_sidebar_btn.setChecked(True)
         self.toggle_sidebar_btn.toggled.connect(self._toggle_sidebar)
         tb.addWidget(self.toggle_sidebar_btn)
 
-        self.toggle_log_btn = self._make_tb_btn("Log", "terminal", checkable=True)
+        self.toggle_log_btn = self._make_tb_btn(
+            "Log", "terminal", checkable=True, fixed_width=94
+        )
         self.toggle_log_btn.setChecked(True)
         self.toggle_log_btn.toggled.connect(self._toggle_log_drawer)
         tb.addWidget(self.toggle_log_btn)
 
-        self.settings_btn = self._make_tb_btn("Cài đặt", "settings")
+        self.settings_btn = self._make_tb_btn("Cài đặt", "settings", fixed_width=94)
         self.settings_btn.clicked.connect(self.open_settings_dialog)
         tb.addWidget(self.settings_btn)
 
