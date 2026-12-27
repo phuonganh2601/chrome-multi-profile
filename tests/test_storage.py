@@ -73,3 +73,24 @@ def test_save_fallback_when_os_replace_raises_permission_error(
     store.add_profile(cfg, ProfileConfig(name="Profile Saved Via Fallback"))
     reloaded = store.load()
     assert [p.name for p in reloaded.profiles] == ["Profile 1", "Profile Saved Via Fallback"]
+
+
+def test_clean_subprocess_env_restores_ld_library_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    from cmp_app.constants import clean_subprocess_env
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+
+    # Case 1: LD_LIBRARY_PATH_ORIG present -> restored cleanly
+    env1 = clean_subprocess_env(
+        {
+            "LD_LIBRARY_PATH": "/tmp/app/_internal:/usr/custom/lib",
+            "LD_LIBRARY_PATH_ORIG": "/usr/custom/lib",
+        }
+    )
+    assert env1["LD_LIBRARY_PATH"] == "/usr/custom/lib"
+
+    # Case 2: LD_LIBRARY_PATH_ORIG absent -> LD_LIBRARY_PATH removed completely
+    env2 = clean_subprocess_env({"LD_LIBRARY_PATH": "/tmp/app/_internal"})
+    assert "LD_LIBRARY_PATH" not in env2

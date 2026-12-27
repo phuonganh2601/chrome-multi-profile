@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
+from cmp_app.constants import clean_subprocess_env
 from cmp_app.models import ExtensionConfig
 
 
@@ -103,7 +104,7 @@ class GitHubExtensionSync:
         use_auth: bool = False,
         timeout: int = 90,
     ) -> tuple[int, str]:
-        env = os.environ.copy()
+        env = clean_subprocess_env()
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["GCM_INTERACTIVE"] = "never"
         cmd = cls._build_git_cmd(args, token=token, use_auth=use_auth)
@@ -328,6 +329,7 @@ class GitHubExtensionSync:
                 proc = subprocess.run(
                     ext_config.post_pull_command,
                     cwd=str(repo_root),
+                    env=clean_subprocess_env(),
                     shell=True,
                     capture_output=True,
                     text=True,

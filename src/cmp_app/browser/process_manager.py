@@ -19,7 +19,7 @@ from typing import Any, Callable
 from cmp_app.browser.cdp_client import CdpClient, CdpError
 from cmp_app.browser.cdp_pipe import PipeLaunchedProcess, launch_chrome_with_cdp_pipe
 from cmp_app.browser.discovery import detect_browsers
-from cmp_app.constants import MAX_PROFILES
+from cmp_app.constants import MAX_PROFILES, clean_subprocess_env
 from cmp_app.github_ext.sync_manager import GitHubExtensionSync
 from cmp_app.models import AppConfig, ExtensionLoadMode, ProfileConfig
 from cmp_app.proxy.manager import ProxyBridgeManager
@@ -315,7 +315,7 @@ class BrowserProcessManager:
         )
 
         try:
-            env = os.environ.copy()
+            env = clean_subprocess_env()
             if use_pipe:
                 pipe_proc = launch_chrome_with_cdp_pipe(
                     cmd, env=env, start_hidden=start_hidden

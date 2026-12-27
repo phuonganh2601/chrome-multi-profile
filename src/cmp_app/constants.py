@@ -55,3 +55,20 @@ def get_default_shared_extension_dir(data_dir: Path | None = None) -> Path:
     root = (data_dir or get_app_data_dir()) / "shared_extension"
     root.mkdir(parents=True, exist_ok=True)
     return root
+
+
+def clean_subprocess_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Return an environment safe for spawning external OS binaries from a PyInstaller bundle.
+
+    On Linux, PyInstaller's bootloader prepends `_internal/` to `LD_LIBRARY_PATH` and saves the
+    original value in `LD_LIBRARY_PATH_ORIG`. Restoring it prevents external host binaries
+    (like `/usr/bin/google-chrome` or `git`) from loading mismatched bundled shared libraries.
+    """
+    env = dict(os.environ if base_env is None else base_env)
+    if sys.platform.startswith("linux") and getattr(sys, "frozen", False):
+        lp_orig = env.get("LD_LIBRARY_PATH_ORIG")
+        if lp_orig is not None:
+            env["LD_LIBRARY_PATH"] = lp_orig
+        else:
+            env.pop("LD_LIBRARY_PATH", None)
+    return env

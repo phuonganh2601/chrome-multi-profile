@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from cmp_app.constants import get_browsers_root
+from cmp_app.constants import clean_subprocess_env, get_browsers_root
 
 CFT_ENDPOINTS_URL = (
     "https://googlechromelabs.github.io/chrome-for-testing/"
@@ -35,6 +35,7 @@ def _probe_version(binary_path: str) -> str:
         creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         proc = subprocess.run(
             [binary_path, "--version"],
+            env=clean_subprocess_env(),
             capture_output=True,
             text=True,
             timeout=5,

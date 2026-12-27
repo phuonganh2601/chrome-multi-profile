@@ -103,6 +103,13 @@ if sys.platform.startswith("linux"):
         "libpango",
         "libcairo",
         "libatk",
+        "libmount.so",
+        "libblkid.so",
+        "libselinux.so",
+        "libsystemd.so",
+        "libdbus-1.so",
+        "libcap.so",
+        "libuuid.so",
         "libqgtk3.so",
         "libqxdgdesktopportal.so",
     )
