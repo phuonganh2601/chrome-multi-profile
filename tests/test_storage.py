@@ -1,0 +1,58 @@
+"""Tests for ConfigStore, Fernet secret encryption, and MAX_PROFILES=10 enforcement."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from cmp_app.constants import MAX_PROFILES
+from cmp_app.models import ProfileConfig, ProxyConfig, ProxyType
+from cmp_app.storage.config_store import ConfigStore, MaxProfilesReachedError
+
+
+def test_secrets_are_encrypted_at_rest(tmp_path: Path) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+    cfg = store.load()
+    assert len(cfg.profiles) == 1
+
+    cfg.extension.github_token = "ghp_super_secret_pat_123456789"
+    cfg.profiles[0].proxy = ProxyConfig(
+        proxy_type=ProxyType.SOCKS5,
+        host="10.0.0.1",
+        port=1080,
+        username="alice",
+        password="my_secret_proxy_password",
+        enabled=True,
+    )
+    store.save(cfg)
+
+    raw_json = (tmp_path / "config.json").read_text(encoding="utf-8")
+    assert "ghp_super_secret_pat_123456789" not in raw_json
+    assert "my_secret_proxy_password" not in raw_json
+    assert '"enc:' in raw_json
+
+    reloaded = store.load()
+    assert reloaded.extension.github_token == "ghp_super_secret_pat_123456789"
+    assert reloaded.profiles[0].proxy.password == "my_secret_proxy_password"
+    assert reloaded.profiles[0].proxy.proxy_type == ProxyType.SOCKS5
+
+
+def test_max_profiles_cap_enforced(tmp_path: Path) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+    cfg = store.load()
+
+    while len(cfg.profiles) < MAX_PROFILES:
+        store.add_profile(cfg, ProfileConfig(name=f"Profile {len(cfg.profiles) + 1}"))
+
+    assert len(cfg.profiles) == MAX_PROFILES
+
+    with pytest.raises(MaxProfilesReachedError):
+        store.add_profile(cfg, ProfileConfig(name="Profile 11"))
+
+    # Deleting one allows adding again
+    removed_id = cfg.profiles[-1].id
+    store.delete_profile(cfg, removed_id)
+    assert len(cfg.profiles) == MAX_PROFILES - 1
+    store.add_profile(cfg, ProfileConfig(name="Profile 10 Replacement"))
+    assert len(cfg.profiles) == MAX_PROFILES

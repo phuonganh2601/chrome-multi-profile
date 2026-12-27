@@ -1,0 +1,239 @@
+"""Modern dark QSS theme for Chrome Multi-Profile Manager."""
+
+DARK_STYLESHEET = """
+QMainWindow, QDialog {
+    background-color: #0F172A;
+    color: #E2E8F0;
+    font-family: "Segoe UI", "Ubuntu", "Inter", sans-serif;
+    font-size: 13px;
+}
+
+QWidget {
+    color: #E2E8F0;
+}
+
+QToolBar {
+    background-color: #1E293B;
+    border-bottom: 1px solid #334155;
+    spacing: 8px;
+    padding: 6px 10px;
+}
+
+QPushButton {
+    background-color: #334155;
+    color: #F8FAFC;
+    border: 1px solid #475569;
+    border-radius: 6px;
+    padding: 6px 12px;
+    font-weight: 500;
+}
+QPushButton:hover {
+    background-color: #475569;
+    border-color: #64748B;
+}
+QPushButton:pressed {
+    background-color: #1E293B;
+}
+QPushButton:disabled {
+    background-color: #1E293B;
+    color: #64748B;
+    border-color: #334155;
+}
+
+QPushButton[variant="primary"] {
+    background-color: #2563EB;
+    border-color: #3B82F6;
+    color: #FFFFFF;
+}
+QPushButton[variant="primary"]:hover {
+    background-color: #1D4ED8;
+}
+
+QPushButton[variant="success"] {
+    background-color: #059669;
+    border-color: #10B981;
+    color: #FFFFFF;
+}
+QPushButton[variant="success"]:hover {
+    background-color: #047857;
+}
+
+QPushButton[variant="danger"] {
+    background-color: #DC2626;
+    border-color: #EF4444;
+    color: #FFFFFF;
+}
+QPushButton[variant="danger"]:hover {
+    background-color: #B91C1C;
+}
+
+QPushButton[variant="ghost"] {
+    background-color: transparent;
+    border: 1px solid #334155;
+    padding: 4px 8px;
+}
+QPushButton[variant="ghost"]:hover {
+    background-color: #1E293B;
+    border-color: #475569;
+}
+
+QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextEdit {
+    background-color: #1E293B;
+    color: #F1F5F9;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding: 6px 8px;
+    selection-background-color: #2563EB;
+}
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus {
+    border-color: #3B82F6;
+}
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled {
+    background-color: #0F172A;
+    color: #64748B;
+}
+
+QComboBox::drop-down {
+    border: none;
+    width: 24px;
+}
+QComboBox QAbstractItemView {
+    background-color: #1E293B;
+    color: #F1F5F9;
+    border: 1px solid #475569;
+    selection-background-color: #2563EB;
+}
+
+QTabWidget::pane {
+    border: 1px solid #334155;
+    border-radius: 6px;
+    background-color: #0F172A;
+    top: -1px;
+}
+QTabBar::tab {
+    background-color: #1E293B;
+    color: #94A3B8;
+    border: 1px solid #334155;
+    border-bottom: none;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+    padding: 7px 14px;
+    margin-right: 3px;
+    font-weight: 500;
+}
+QTabBar::tab:selected {
+    background-color: #0F172A;
+    color: #F8FAFC;
+    border-color: #3B82F6;
+    border-bottom: 2px solid #0F172A;
+}
+QTabBar::tab:hover:!selected {
+    background-color: #283548;
+    color: #E2E8F0;
+}
+
+QGroupBox {
+    border: 1px solid #334155;
+    border-radius: 8px;
+    margin-top: 12px;
+    padding: 12px 10px 10px 10px;
+    font-weight: 600;
+    color: #CBD5E1;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    padding: 0 6px;
+    color: #93C5FD;
+}
+
+QFrame[role="card"] {
+    background-color: #1E293B;
+    border: 1px solid #334155;
+    border-radius: 8px;
+}
+QFrame[role="card"]:hover {
+    border-color: #475569;
+}
+
+QFrame[role="tab_toolbar"] {
+    background-color: #1E293B;
+    border-bottom: 1px solid #334155;
+}
+
+QScrollArea {
+    border: none;
+    background-color: #0F172A;
+}
+QScrollArea > QWidget > QWidget {
+    background-color: #0F172A;
+}
+
+QScrollBar:vertical {
+    background: #0F172A;
+    width: 8px;
+    margin: 0px;
+}
+QScrollBar::handle:vertical {
+    background: #334155;
+    border-radius: 4px;
+    min-height: 24px;
+}
+QScrollBar::handle:vertical:hover {
+    background: #475569;
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0px;
+}
+
+QSplitter::handle {
+    background-color: #1E293B;
+}
+QSplitter::handle:hover {
+    background-color: #3B82F6;
+}
+
+QProgressBar {
+    background-color: #1E293B;
+    border: 1px solid #334155;
+    border-radius: 5px;
+    text-align: center;
+    color: #F8FAFC;
+    height: 18px;
+}
+QProgressBar::chunk {
+    background-color: #2563EB;
+    border-radius: 4px;
+}
+
+QLabel[role="muted"] {
+    color: #94A3B8;
+    font-size: 12px;
+}
+QLabel[role="badge"] {
+    background-color: #334155;
+    color: #E2E8F0;
+    border-radius: 4px;
+    padding: 2px 6px;
+    font-size: 11px;
+    font-weight: 600;
+}
+QLabel[role="pill_ok"] {
+    background-color: #064E3B;
+    color: #6EE7B7;
+    border: 1px solid #059669;
+    border-radius: 10px;
+    padding: 3px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QLabel[role="pill_warn"] {
+    background-color: #78350F;
+    color: #FDE68A;
+    border: 1px solid #D97706;
+    border-radius: 10px;
+    padding: 3px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+"""

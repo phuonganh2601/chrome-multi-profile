@@ -1,0 +1,371 @@
+"""Lifecycle manager for up to 10 Chrome profiles with CDP extension loading & hot-reloading."""
+
+from __future__ import annotations
+
+import os
+import shlex
+import socket
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+from typing import Callable
+
+from cmp_app.browser.cdp_client import CdpClient, CdpError
+from cmp_app.browser.cdp_pipe import PipeLaunchedProcess, launch_chrome_with_cdp_pipe
+from cmp_app.browser.discovery import detect_browsers
+from cmp_app.constants import MAX_PROFILES
+from cmp_app.github_ext.sync_manager import GitHubExtensionSync
+from cmp_app.models import AppConfig, ExtensionLoadMode, ProfileConfig
+from cmp_app.proxy.manager import ProxyBridgeManager
+from cmp_app.storage.config_store import ConfigStore
+
+
+class ProfileStatus(str, Enum):
+    STOPPED = "stopped"
+    STARTING = "starting"
+    RUNNING = "running"
+    ERROR = "error"
+
+
+@dataclass
+class ProfileRuntimeState:
+    profile_id: str
+    status: ProfileStatus = ProfileStatus.STOPPED
+    pid: int = 0
+    local_proxy_port: int = 0
+    cdp_port: int = 0
+    extension_id: str = ""
+    wm_class: str = ""
+    error_message: str = ""
+    pipe_proc: PipeLaunchedProcess | None = None
+    ws_popen: subprocess.Popen[bytes] | None = None
+    cdp: CdpClient | None = None
+
+
+def _find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+class BrowserProcessManager:
+    """Manages launching, stopping, proxy-bridging, and reloading extensions across profiles."""
+
+    def __init__(
+        self,
+        config_store: ConfigStore,
+        proxy_manager: ProxyBridgeManager,
+        log_cb: Callable[[str], None] | None = None,
+    ) -> None:
+        self._config_store = config_store
+        self._proxy_manager = proxy_manager
+        self._log_cb = log_cb or (lambda _msg: None)
+        self._lock = threading.RLock()
+        self._states: dict[str, ProfileRuntimeState] = {}
+
+    def _log(self, msg: str) -> None:
+        self._log_cb(msg)
+
+    def get_state(self, profile_id: str) -> ProfileRuntimeState:
+        with self._lock:
+            state = self._states.get(profile_id)
+            if state is None:
+                state = ProfileRuntimeState(profile_id=profile_id)
+                self._states[profile_id] = state
+            return state
+
+    def is_running(self, profile_id: str) -> bool:
+        with self._lock:
+            state = self._states.get(profile_id)
+            if state is None or state.status != ProfileStatus.RUNNING:
+                return False
+            if state.pipe_proc is not None and state.pipe_proc.poll() is not None:
+                return False
+            if state.ws_popen is not None and state.ws_popen.poll() is not None:
+                return False
+            return True
+
+    def list_running_ids(self) -> list[str]:
+        with self._lock:
+            return [pid for pid in list(self._states) if self.is_running(pid)]
+
+    def poll_exited_profiles(self) -> list[str]:
+        """Detect profiles whose Chrome windows were closed externally and clean up resources."""
+        exited: list[str] = []
+        with self._lock:
+            for profile_id, state in list(self._states.items()):
+                if state.status != ProfileStatus.RUNNING:
+                    continue
+                dead = False
+                if state.pipe_proc is not None and state.pipe_proc.poll() is not None:
+                    dead = True
+                elif state.ws_popen is not None and state.ws_popen.poll() is not None:
+                    dead = True
+                if dead:
+                    self._cleanup_state_locked(state)
+                    exited.append(profile_id)
+        return exited
+
+    def _resolve_chrome_binary(self, app_config: AppConfig) -> str:
+        if app_config.chrome_binary_path and Path(app_config.chrome_binary_path).is_file():
+            return app_config.chrome_binary_path
+        detected = detect_browsers(self._config_store.data_dir)
+        if not detected:
+            raise FileNotFoundError(
+                "Không tìm thấy trình duyệt Chrome/Chromium. "
+                "Vui lòng vào Settings chọn đường dẫn Chrome hoặc bấm 'Tải Chrome for Testing'."
+            )
+        return detected[0].path
+
+    def start_profile(
+        self,
+        app_config: AppConfig,
+        profile: ProfileConfig,
+        *,
+        headless: bool = False,
+    ) -> ProfileRuntimeState:
+        with self._lock:
+            if self.is_running(profile.id):
+                return self._states[profile.id]
+            running_count = len(self.list_running_ids())
+            if running_count >= MAX_PROFILES:
+                raise RuntimeError(f"Đã đạt tối đa {MAX_PROFILES} profile chạy đồng thời.")
+
+            chrome_bin = self._resolve_chrome_binary(app_config)
+            user_data_dir = self._config_store.get_profile_user_data_dir(profile.id)
+
+            # Always start a local proxy bridge so users can hot-swap Direct <-> Proxy live
+            local_proxy_port = self._proxy_manager.start_bridge(profile.id, profile.proxy)
+            wm_class = f"cmp-profile-{profile.id}"
+
+            ext_info = GitHubExtensionSync.inspect_extension(app_config.extension)
+            ext_path_str = str(ext_info.resolved_path) if ext_info.valid else ""
+
+            cmd: list[str] = [
+                chrome_bin,
+                f"--user-data-dir={user_data_dir}",
+                f"--proxy-server=http://127.0.0.1:{local_proxy_port}",
+                "--proxy-bypass-list=<-loopback>",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-session-crashed-bubble",
+                "--disable-background-networking",
+                "--new-window",
+            ]
+
+            if headless:
+                cmd.append("--headless=new")
+            elif sys.platform.startswith("linux"):
+                # Force X11/XWayland + deterministic WM_CLASS for reliable tab embedding on Ubuntu
+                cmd.append("--ozone-platform=x11")
+                cmd.append(f"--class={wm_class}")
+
+            use_pipe = app_config.extension_load_mode == ExtensionLoadMode.CDP_PIPE
+            cdp_port = 0
+            if use_pipe:
+                cmd.extend(["--remote-debugging-pipe", "--enable-unsafe-extension-debugging"])
+            else:
+                cdp_port = _find_free_port()
+                cmd.append(f"--remote-debugging-port={cdp_port}")
+                if ext_path_str:
+                    cmd.append(f"--load-extension={ext_path_str}")
+
+            if profile.extra_args.strip():
+                try:
+                    cmd.extend(shlex.split(profile.extra_args))
+                except ValueError:
+                    pass
+
+            if profile.startup_url.strip():
+                cmd.append(profile.startup_url.strip())
+
+            state = ProfileRuntimeState(
+                profile_id=profile.id,
+                status=ProfileStatus.STARTING,
+                local_proxy_port=local_proxy_port,
+                cdp_port=cdp_port,
+                wm_class=wm_class,
+            )
+            self._states[profile.id] = state
+
+        self._log(
+            f"[{profile.name}] Khởi chạy Chrome (Proxy: {profile.proxy.display_summary()}, "
+            f"Bridge: 127.0.0.1:{local_proxy_port})..."
+        )
+
+        try:
+            env = os.environ.copy()
+            if use_pipe:
+                pipe_proc = launch_chrome_with_cdp_pipe(cmd, env=env)
+                cdp = CdpClient.from_pipe(pipe_proc.write_stream, pipe_proc.read_stream)
+                state.pipe_proc = pipe_proc
+                state.pid = pipe_proc.pid
+                state.cdp = cdp
+            else:
+                creationflags = 0
+                ws_popen = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    env=env,
+                    creationflags=creationflags,
+                )
+                cdp = CdpClient.from_websocket_port(cdp_port, timeout=15.0)
+                state.ws_popen = ws_popen
+                state.pid = ws_popen.pid
+                state.cdp = cdp
+
+            version_info = cdp.wait_ready(timeout=15.0)
+            self._log(
+                f"[{profile.name}] Chrome đã sẵn sàng (PID {state.pid}, "
+                f"{version_info.get('product', 'Chrome')})."
+            )
+
+            # Load shared extension via CDP Pipe
+            if use_pipe and ext_path_str:
+                try:
+                    ext_id = cdp.load_unpacked_extension(ext_path_str)
+                    state.extension_id = ext_id
+                    self._log(
+                        f"[{profile.name}] Đã nạp extension '{ext_info.name}' "
+                        f"v{ext_info.version} (ID: {ext_id})."
+                    )
+                except CdpError as exc:
+                    self._log(f"[{profile.name}] Cảnh báo nạp extension thất bại: {exc}")
+            elif not ext_path_str and app_config.extension.shared_dir:
+                self._log(
+                    f"[{profile.name}] Chưa nạp extension: {ext_info.error or 'không hợp lệ'}."
+                )
+
+            state.status = ProfileStatus.RUNNING
+            return state
+        except Exception as exc:
+            state.status = ProfileStatus.ERROR
+            state.error_message = str(exc)
+            self._cleanup_state_locked(state, keep_error=True)
+            raise
+
+    def reload_extension(self, app_config: AppConfig, profile: ProfileConfig) -> tuple[bool, str]:
+        """Reload shared extension on a single running profile without closing Chrome."""
+        with self._lock:
+            state = self._states.get(profile.id)
+            if not self.is_running(profile.id) or state is None or state.cdp is None:
+                return False, f"[{profile.name}] Profile chưa chạy."
+
+        ext_info = GitHubExtensionSync.inspect_extension(app_config.extension)
+        if not ext_info.valid:
+            return False, f"[{profile.name}] Extension không hợp lệ: {ext_info.error}"
+
+        ext_path = str(ext_info.resolved_path)
+        try:
+            if state.cdp.mode == "pipe":
+                new_id = state.cdp.reload_extension_via_pipe(ext_path, state.extension_id)
+                state.extension_id = new_id
+                reloaded_pages = 0
+                if app_config.extension.auto_reload_tabs_after_ext_reload:
+                    reloaded_pages = state.cdp.reload_open_pages()
+                msg = (
+                    f"[{profile.name}] Reload extension '{ext_info.name}' v{ext_info.version} "
+                    f"thành công (ID: {new_id}, F5 {reloaded_pages} tab)."
+                )
+                self._log(msg)
+                return True, msg
+            else:
+                count = state.cdp.reload_extension_via_extensions_page(state.extension_id)
+                reloaded_pages = 0
+                if app_config.extension.auto_reload_tabs_after_ext_reload:
+                    reloaded_pages = state.cdp.reload_open_pages()
+                msg = (
+                    f"[{profile.name}] Reload {count} unpacked extension thành công "
+                    f"(F5 {reloaded_pages} tab)."
+                )
+                self._log(msg)
+                return True, msg
+        except Exception as exc:
+            err = f"[{profile.name}] Reload extension thất bại: {exc}"
+            self._log(err)
+            return False, err
+
+    def reload_all_extensions(
+        self, app_config: AppConfig
+    ) -> dict[str, tuple[bool, str]]:
+        """Reload shared extension across all currently running profiles."""
+        results: dict[str, tuple[bool, str]] = {}
+        profile_map = {p.id: p for p in app_config.profiles}
+        for profile_id in self.list_running_ids():
+            prof = profile_map.get(profile_id)
+            if prof is not None:
+                results[profile_id] = self.reload_extension(app_config, prof)
+        return results
+
+    def hot_update_proxy(self, profile: ProfileConfig) -> None:
+        """Apply updated proxy settings immediately to a running profile's bridge."""
+        if self.is_running(profile.id):
+            port = self._proxy_manager.update_bridge(profile.id, profile.proxy)
+            if port:
+                self._log(
+                    f"[{profile.name}] Đã đổi proxy nóng -> {profile.proxy.display_summary()} "
+                    f"(Bridge 127.0.0.1:{port})."
+                )
+
+    def stop_profile(self, profile_id: str) -> None:
+        with self._lock:
+            state = self._states.get(profile_id)
+            if state is None:
+                return
+            self._cleanup_state_locked(state)
+
+    def stop_all(self) -> None:
+        with self._lock:
+            for profile_id in list(self._states.keys()):
+                self._cleanup_state_locked(self._states[profile_id])
+
+    def _cleanup_state_locked(
+        self, state: ProfileRuntimeState, *, keep_error: bool = False
+    ) -> None:
+        if state.cdp is not None:
+            try:
+                state.cdp.close_browser()
+            except Exception:
+                pass
+            state.cdp = None
+
+        if state.pipe_proc is not None:
+            try:
+                if state.pipe_proc.poll() is None:
+                    time.sleep(0.25)
+                    if state.pipe_proc.poll() is None:
+                        state.pipe_proc.terminate()
+                        time.sleep(0.3)
+                        if state.pipe_proc.poll() is None:
+                            state.pipe_proc.kill()
+            except Exception:
+                pass
+            state.pipe_proc.close_handles()
+            state.pipe_proc = None
+
+        if state.ws_popen is not None:
+            try:
+                if state.ws_popen.poll() is None:
+                    state.ws_popen.terminate()
+                    try:
+                        state.ws_popen.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        state.ws_popen.kill()
+            except Exception:
+                pass
+            state.ws_popen = None
+
+        self._proxy_manager.stop_bridge(state.profile_id)
+        state.pid = 0
+        state.local_proxy_port = 0
+        state.cdp_port = 0
+        state.extension_id = ""
+        if not keep_error:
+            state.status = ProfileStatus.STOPPED
+            state.error_message = ""

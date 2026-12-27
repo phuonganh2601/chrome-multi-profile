@@ -1,0 +1,200 @@
+"""Linux X11 / XWayland window embedder using python-xlib XReparentWindow."""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+import psutil
+
+from .base import WindowEmbedder
+
+
+class LinuxX11WindowEmbedder(WindowEmbedder):
+    """Embeds Chrome X11 windows into Qt containers on Ubuntu (X11 or XWayland)."""
+
+    def __init__(self) -> None:
+        self._display: Any = None
+        self._xlib_available = False
+        self._init_display()
+
+    def _init_display(self) -> None:
+        if not os.environ.get("DISPLAY"):
+            return
+        try:
+            from Xlib import display as xdisplay  # type: ignore[import-untyped]
+
+            self._display = xdisplay.Display()
+            self._xlib_available = True
+        except Exception:
+            self._display = None
+            self._xlib_available = False
+
+    def is_available(self) -> bool:
+        return self._xlib_available and self._display is not None
+
+    def _collect_pid_tree(self, root_pid: int) -> set[int]:
+        pids = {root_pid}
+        try:
+            proc = psutil.Process(root_pid)
+            for child in proc.children(recursive=True):
+                pids.add(child.pid)
+        except Exception:
+            pass
+        return pids
+
+    def _get_wm_pid(self, window: Any) -> int | None:
+        try:
+            atom = self._display.intern_atom("_NET_WM_PID")
+            prop = window.get_full_property(atom, 0)
+            if prop and prop.value:
+                return int(prop.value[0])
+        except Exception:
+            pass
+        return None
+
+    def _iter_client_windows(self) -> list[Any]:
+        """Collect top-level client windows via _NET_CLIENT_LIST with recursive fallback."""
+        root = self._display.screen().root
+        windows: list[Any] = []
+        try:
+            atom = self._display.intern_atom("_NET_CLIENT_LIST")
+            prop = root.get_full_property(atom, 0)
+            if prop and prop.value:
+                for xid in prop.value:
+                    windows.append(self._display.create_resource_object("window", int(xid)))
+                return windows
+        except Exception:
+            pass
+
+        # Fallback: walk root tree up to depth 3
+        def _walk(win: Any, depth: int) -> None:
+            if depth > 3:
+                return
+            try:
+                children = win.query_tree().children
+            except Exception:
+                return
+            for child in children:
+                windows.append(child)
+                _walk(child, depth + 1)
+
+        _walk(root, 0)
+        return windows
+
+    def find_browser_window(self, pid: int, wm_class: str = "") -> int | None:
+        if not self.is_available():
+            return None
+        target_pids = self._collect_pid_tree(pid)
+        wm_class_lower = wm_class.lower().strip()
+
+        for win in self._iter_client_windows():
+            try:
+                attrs = win.get_attributes()
+                if attrs.map_state == 0:  # IsUnmapped
+                    continue
+                cls = win.get_wm_class()
+                if wm_class_lower and cls:
+                    cls_parts = [str(c).lower() for c in cls]
+                    if any(wm_class_lower in part for part in cls_parts):
+                        return int(win.id)
+
+                win_pid = self._get_wm_pid(win)
+                if win_pid in target_pids:
+                    geom = win.get_geometry()
+                    if geom.width >= 100 and geom.height >= 100:
+                        return int(win.id)
+            except Exception:
+                continue
+        return None
+
+    def embed(self, browser_win_id: int, container_win_id: int, width: int, height: int) -> bool:
+        if not self.is_available() or not self.is_window_alive(browser_win_id):
+            return False
+        try:
+            from Xlib import X  # type: ignore[import-untyped]
+
+            browser_win = self._display.create_resource_object("window", browser_win_id)
+            container_win = self._display.create_resource_object("window", container_win_id)
+
+            browser_win.unmap()
+            self._display.sync()
+            browser_win.reparent(container_win, 0, 0)
+            browser_win.configure(
+                x=0,
+                y=0,
+                width=max(1, int(width)),
+                height=max(1, int(height)),
+                border_width=0,
+            )
+            browser_win.map()
+            self._display.flush()
+            self._display.sync()
+            _ = X  # keep import clean
+            return True
+        except Exception:
+            return False
+
+    def resize(self, browser_win_id: int, width: int, height: int) -> None:
+        if not self.is_available() or not self.is_window_alive(browser_win_id):
+            return
+        try:
+            browser_win = self._display.create_resource_object("window", browser_win_id)
+            browser_win.configure(
+                x=0, y=0, width=max(1, int(width)), height=max(1, int(height))
+            )
+            self._display.flush()
+        except Exception:
+            pass
+
+    def set_visible(self, browser_win_id: int, visible: bool) -> None:
+        if not self.is_available() or not self.is_window_alive(browser_win_id):
+            return
+        try:
+            browser_win = self._display.create_resource_object("window", browser_win_id)
+            if visible:
+                browser_win.map()
+            else:
+                browser_win.unmap()
+            self._display.flush()
+        except Exception:
+            pass
+
+    def focus(self, browser_win_id: int) -> None:
+        if not self.is_available() or not self.is_window_alive(browser_win_id):
+            return
+        try:
+            from Xlib import X  # type: ignore[import-untyped]
+
+            browser_win = self._display.create_resource_object("window", browser_win_id)
+            browser_win.set_input_focus(X.RevertToParent, X.CurrentTime)
+            self._display.flush()
+        except Exception:
+            pass
+
+    def detach(self, browser_win_id: int) -> bool:
+        if not self.is_available() or not self.is_window_alive(browser_win_id):
+            return False
+        try:
+            root = self._display.screen().root
+            browser_win = self._display.create_resource_object("window", browser_win_id)
+            browser_win.unmap()
+            self._display.sync()
+            browser_win.reparent(root, 100, 100)
+            browser_win.configure(x=100, y=100, width=1200, height=800)
+            browser_win.map()
+            self._display.flush()
+            self._display.sync()
+            return True
+        except Exception:
+            return False
+
+    def is_window_alive(self, browser_win_id: int) -> bool:
+        if not self.is_available() or not browser_win_id:
+            return False
+        try:
+            win = self._display.create_resource_object("window", browser_win_id)
+            win.get_geometry()
+            return True
+        except Exception:
+            return False
