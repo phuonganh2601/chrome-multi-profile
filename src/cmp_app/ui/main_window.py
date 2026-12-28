@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import copy
+import os
 import sys
 import uuid
 from datetime import datetime
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -28,6 +29,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPlainTextEdit,
+    QProgressDialog,
     QPushButton,
     QScrollArea,
     QScrollBar,
@@ -57,11 +59,41 @@ from cmp_app.ui.icons import get_app_icon, get_dot_icon, get_icon
 from cmp_app.ui.profile_dialog import ProfileDialog
 from cmp_app.ui.settings_dialog import SettingsDialog
 from cmp_app.ui.workers import FunctionWorker
+from cmp_app.updater import (
+    UpdateInfo,
+    check_for_update,
+    current_build_label,
+    download_and_stage_update,
+    get_install_dir,
+    launch_updater_and_replace,
+)
 
 _RESIZE_MARGIN = 6
 PORTRAIT_DEFAULT_WIDTH = 700
 LANDSCAPE_VISIBLE_PANES = 3
 _PANE_DIVIDER_PX = 2
+
+
+class _UpdateDownloadWorker(QThread):
+    """Background worker that downloads, verifies SHA-256, and stages a release package."""
+
+    progress_changed = Signal(str, int)
+    staged_ok = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, info: UpdateInfo, parent=None) -> None:
+        super().__init__(parent)
+        self._info = info
+
+    def run(self) -> None:
+        try:
+            staged_dir = download_and_stage_update(
+                self._info,
+                progress_cb=lambda msg, pct: self.progress_changed.emit(msg, pct),
+            )
+            self.staged_ok.emit(staged_dir)
+        except Exception as exc:
+            self.failed.emit(str(exc))
 
 
 class _LandscapeHScrollBar(QScrollBar):
@@ -204,6 +236,8 @@ class MainWindow(QMainWindow):
         self._manual_resize_edges: Qt.Edge = Qt.Edge(0)
         self._manual_resize_origin: QPoint | None = None
         self._manual_resize_start_geom: QRect | None = None
+        self._available_update: UpdateInfo | None = None
+        self._update_dl_worker: _UpdateDownloadWorker | None = None
 
         self._build_ui()
         self._setup_shortcuts()
@@ -216,9 +250,11 @@ class MainWindow(QMainWindow):
 
         self._refresh_all_ui()
         self.append_log(
-            f"Ứng dụng Chrome Multi-Profile Manager đã sẵn sàng "
+            f"Ứng dụng Chrome Multi-Profile Manager {current_build_label()} đã sẵn sàng "
             f"(chế độ dọc {self._config.portrait_width}px tại 0,0)."
         )
+        if os.environ.get("QT_QPA_PLATFORM", "").lower() != "offscreen":
+            QTimer.singleShot(2500, lambda: self.check_for_app_update(silent=True))
 
     # --- Window Geometry & Frameless Window Controls ---
 
@@ -555,6 +591,7 @@ class MainWindow(QMainWindow):
         self.dashboard_tab.stop_all_clicked.connect(self.stop_all_profiles)
         self.dashboard_tab.toggle_orientation_clicked.connect(self.toggle_orientation)
         self.dashboard_tab.toggle_log_clicked.connect(self._set_log_visible)
+        self.dashboard_tab.update_app_clicked.connect(self.start_one_click_update)
         self.dashboard_tab.add_profile_clicked.connect(self.open_add_profile_dialog)
         self.dashboard_tab.start_or_focus_profile.connect(self.start_or_focus_profile)
         self.dashboard_tab.stop_profile.connect(self.stop_profile)
@@ -1651,6 +1688,142 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, f"Check IP — {prof.name}", msg)
 
         self._run_worker(self._proxy_manager.test_proxy, on_ok=_done, proxy=prof.proxy)
+
+    # --- 1-Click Self-Updater (Public GitHub Releases) ---
+
+    def check_for_app_update(self, *, silent: bool = False) -> None:
+        """Check GitHub Releases 'latest' for a newer packaged build."""
+        if not silent:
+            self.append_log("Đang kiểm tra bản cập nhật mới từ GitHub Releases...")
+
+        def _on_checked(info: UpdateInfo) -> None:
+            if info.error:
+                if not silent:
+                    self.append_log(f"[Cập nhật] {info.error}")
+                    QMessageBox.warning(self, "Kiểm tra cập nhật", info.error)
+                return
+
+            if info.available:
+                self._available_update = info
+                self.dashboard_tab.set_update_available(info)
+                self.append_log(
+                    f"[Cập nhật] Có phiên bản mới: v{info.latest_version} ({info.latest_commit}) "
+                    f"cho {info.asset_key}."
+                )
+                if not silent:
+                    size_mb = f" ({info.size_bytes / (1024 * 1024):.1f} MB)" if info.size_bytes else ""
+                    detail = f"\nThay đổi: {info.changelog}" if info.changelog else ""
+                    reply = QMessageBox.question(
+                        self,
+                        "Có bản cập nhật mới",
+                        f"Phiên bản hiện tại: {current_build_label()}\n"
+                        f"Phiên bản mới: v{info.latest_version} ({info.latest_commit}){size_mb}"
+                        f"{detail}\n\n"
+                        "Bạn có muốn tải và cập nhật ngay bằng 1 click không?\n"
+                        "(Toàn bộ 10 profile, proxy & cấu hình được giữ nguyên 100%.)",
+                    )
+                    if reply == QMessageBox.StandardButton.Yes:
+                        self.start_one_click_update(info)
+            else:
+                self._available_update = None
+                self.dashboard_tab.set_update_available(None)
+                if not silent:
+                    QMessageBox.information(
+                        self,
+                        "Đã là phiên bản mới nhất",
+                        f"Bạn đang sử dụng phiên bản mới nhất: {current_build_label()}.",
+                    )
+
+        def _on_err(err: str) -> None:
+            if not silent:
+                QMessageBox.warning(self, "Kiểm tra cập nhật", f"Không thể kiểm tra cập nhật:\n{err}")
+
+        self._run_worker(check_for_update, on_ok=_on_checked, on_err=_on_err)
+
+    def start_one_click_update(self, info: UpdateInfo | None = None) -> None:
+        """Download, verify SHA-256, stage, replace install dir, and relaunch the updated app."""
+        target = info or self._available_update
+        if target is None or not target.download_url:
+            self.check_for_app_update(silent=False)
+            return
+
+        install_dir = get_install_dir()
+        if install_dir is None:
+            QMessageBox.information(
+                self,
+                "Đang chạy từ mã nguồn",
+                "Bạn đang chạy chương trình từ mã nguồn Python (chế độ dev).\n"
+                "Hãy dùng lệnh `git pull` để cập nhật, hoặc tải bản đóng gói từ GitHub Releases.",
+            )
+            return
+
+        running_cnt = len(self._browser_manager.list_running_ids())
+        extra_note = (
+            f"\nHiện có {running_cnt} tab Chrome đang mở — chương trình sẽ đóng tạm để cập nhật."
+            if running_cnt > 0
+            else ""
+        )
+        reply = QMessageBox.question(
+            self,
+            "Xác nhận cập nhật 1-Click",
+            f"Cập nhật lên v{target.latest_version} ({target.latest_commit})?\n"
+            f"Thư mục cài đặt: {install_dir}{extra_note}\n\n"
+            "Sau khi tải xong, ứng dụng sẽ tự đóng, thay bản mới và tự khởi động lại.",
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        self.dashboard_tab.set_update_busy(True)
+        progress = QProgressDialog(
+            f"Đang tải {target.asset_name}...", None, 0, 100, self
+        )
+        progress.setWindowTitle("Đang cập nhật Chrome Multi-Profile")
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setMinimumWidth(420)
+        progress.setValue(2)
+        progress.show()
+
+        worker = _UpdateDownloadWorker(target, parent=self)
+        self._update_dl_worker = worker
+
+        def _on_progress(msg: str, pct: int) -> None:
+            progress.setLabelText(msg)
+            progress.setValue(max(0, min(100, pct)))
+
+        def _on_staged(staged_dir) -> None:
+            progress.setLabelText("Đang đóng ứng dụng để áp dụng bản mới...")
+            progress.setValue(100)
+            progress.close()
+            self.dashboard_tab.set_update_busy(False)
+            try:
+                self._tick_timer.stop()
+                for pid in list(self._tabs_by_profile.keys()):
+                    self._remove_browser_tab(pid)
+                self._browser_manager.stop_all()
+                self._proxy_manager.shutdown()
+                launch_updater_and_replace(staged_dir, install_dir)
+                app = QApplication.instance()
+                if app is not None:
+                    app.quit()
+            except Exception as exc:
+                self._tick_timer.start()
+                self.append_log(f"[Lỗi] Không thể khởi chạy trình cập nhật: {exc}")
+                QMessageBox.critical(
+                    self, "Lỗi cập nhật", f"Không thể khởi chạy trình thay thế bản mới:\n{exc}"
+                )
+
+        def _on_failed(err: str) -> None:
+            progress.close()
+            self.dashboard_tab.set_update_busy(False)
+            self.append_log(f"[Lỗi] Tải bản cập nhật thất bại: {err}")
+            QMessageBox.warning(self, "Cập nhật thất bại", err)
+
+        worker.progress_changed.connect(_on_progress)
+        worker.staged_ok.connect(_on_staged)
+        worker.failed.connect(_on_failed)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
 
     # --- Shutdown ---
 

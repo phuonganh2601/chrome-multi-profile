@@ -21,6 +21,7 @@ from cmp_app.github_ext.sync_manager import ExtensionInfo
 from cmp_app.models import AppConfig, ProfileConfig
 from cmp_app.ui.icons import get_icon
 from cmp_app.ui.profile_sidebar import ProfileCardWidget
+from cmp_app.updater import UpdateInfo, current_build_label
 
 
 class DashboardTab(QWidget):
@@ -33,6 +34,7 @@ class DashboardTab(QWidget):
     stop_all_clicked = Signal()
     toggle_orientation_clicked = Signal()
     toggle_log_clicked = Signal(bool)
+    update_app_clicked = Signal()
 
     add_profile_clicked = Signal()
     start_or_focus_profile = Signal(str)
@@ -60,6 +62,34 @@ class DashboardTab(QWidget):
         root = QVBoxLayout(self._content)
         root.setContentsMargins(10, 10, 10, 12)
         root.setSpacing(10)
+
+        # --- 1-Click App Update Banner (hidden until a newer GitHub Release is detected) ---
+        self.update_banner = QFrame()
+        self.update_banner.setStyleSheet(
+            "QFrame { background-color: #064E3B; border: 1px solid #10B981; border-radius: 8px; }"
+        )
+        ub_lay = QHBoxLayout(self.update_banner)
+        ub_lay.setContentsMargins(10, 8, 8, 8)
+        ub_lay.setSpacing(8)
+
+        self.update_banner_lbl = QLabel("")
+        self.update_banner_lbl.setWordWrap(True)
+        self.update_banner_lbl.setStyleSheet(
+            "color: #ECFDF5; font-size: 12px; font-weight: 600; background: transparent; border: none;"
+        )
+        ub_lay.addWidget(self.update_banner_lbl, 1)
+
+        self.update_now_btn = QPushButton("Cập nhật ngay")
+        self.update_now_btn.setIcon(get_icon("download", size=14))
+        self.update_now_btn.setIconSize(QSize(14, 14))
+        self.update_now_btn.setProperty("variant", "success")
+        self.update_now_btn.setFixedHeight(30)
+        self.update_now_btn.setToolTip("Tải bản mới, tự đóng app, cài đè và mở lại (giữ nguyên toàn bộ profile)")
+        self.update_now_btn.clicked.connect(self.update_app_clicked.emit)
+        ub_lay.addWidget(self.update_now_btn)
+
+        self.update_banner.setVisible(False)
+        root.addWidget(self.update_banner)
 
         # --- Action Hub Card (2 compact rows fit cleanly down to 360px portrait width) ---
         actions_card = QFrame()
@@ -288,12 +318,30 @@ class DashboardTab(QWidget):
         self._content.adjustSize()
         self._content.updateGeometry()
 
+    def set_update_available(self, info: UpdateInfo | None) -> None:
+        """Show or hide the 1-Click Update banner at the top of the Dashboard."""
+        if info is None or not info.available:
+            self.update_banner.setVisible(False)
+            return
+        note = info.changelog
+        if len(note) > 80:
+            note = note[:79].rstrip() + "…"
+        label = f"Có bản cập nhật mới: v{info.latest_version} ({info.latest_commit})"
+        if note:
+            label += f"\n{note}"
+        self.update_banner_lbl.setText(label)
+        self.update_banner.setVisible(True)
+
+    def set_update_busy(self, busy: bool) -> None:
+        self.update_now_btn.setEnabled(not busy)
+        self.update_now_btn.setText("Đang tải..." if busy else "Cập nhật ngay")
+
     def update_summary(
         self, app_config: AppConfig, running_count: int, ext_info: ExtensionInfo
     ) -> None:
         embed_note = "Nhúng toàn khung" if self._embedder_available else "Cửa sổ nổi"
         self.status_top_lbl.setText(
-            f"Đang chạy: {running_count} / {MAX_PROFILES}  ·  {platform.system()} ({embed_note})"
+            f"Đang chạy: {running_count} / {MAX_PROFILES}  ·  {platform.system()} ({embed_note})  ·  {current_build_label()}"
         )
         if ext_info.valid:
             commit = f" ({ext_info.git_branch}@{ext_info.git_commit})" if ext_info.git_commit else ""

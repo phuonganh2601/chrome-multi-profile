@@ -9,6 +9,11 @@ from pathlib import Path
 APP_NAME = "ChromeMultiProfile"
 APP_TITLE = "Chrome Multi-Profile Manager"
 MAX_PROFILES = 10
+GITHUB_REPO = "phuonganh2601/chrome-multi-profile"
+UPDATE_RELEASE_TAG = "latest"
+UPDATE_MANIFEST_URL = (
+    f"https://github.com/{GITHUB_REPO}/releases/download/{UPDATE_RELEASE_TAG}/version.json"
+)
 
 PROFILE_COLORS = [
     "#3B82F6",  # Blue

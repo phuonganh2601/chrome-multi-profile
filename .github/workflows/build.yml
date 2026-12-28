@@ -44,15 +44,17 @@ jobs:
             artifact_path: dist/ChromeMultiProfile-linux-arm64.tar.gz
             archive_artifact: false
           - os: windows-latest
-            artifact_name: ChromeMultiProfile-windows-x64
-            artifact_path: dist/ChromeMultiProfile
-            archive_artifact: true
+            artifact_name: ChromeMultiProfile-windows-x64.zip
+            artifact_path: dist/ChromeMultiProfile-windows-x64.zip
+            archive_artifact: false
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - name: Stamp build metadata
+        run: python scripts/stamp_build_info.py
       - name: Install XCB helper libs for Linux bundle
         if: runner.os == 'Linux'
         run: |
@@ -66,9 +68,101 @@ jobs:
       - name: Build on Windows
         if: runner.os == 'Windows'
         shell: cmd
-        run: scripts\build_windows.bat --no-zip
+        run: scripts\build_windows.bat
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact_name }}
           path: ${{ matrix.artifact_path }}
           archive: ${{ matrix.archive_artifact }}
+
+  publish-release:
+    needs: build
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v8
+        with:
+          path: release_assets
+          merge-multiple: true
+      - name: Generate version.json manifest with SHA-256 checksums
+        env:
+          GITHUB_REPO: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, shutil, subprocess
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          repo = os.environ["GITHUB_REPO"]
+          full_sha = os.environ["GITHUB_SHA"]
+          short_sha = full_sha[:7]
+          changelog = subprocess.check_output(
+              ["git", "log", "-1", "--pretty=%s"], text=True
+          ).strip()
+
+          root = Path("release_assets")
+          out_dir = Path("release_publish")
+          out_dir.mkdir(exist_ok=True)
+
+          mapping = {
+              "windows-x64": "ChromeMultiProfile-windows-x64.zip",
+              "linux-x64": "ChromeMultiProfile-linux-x64.tar.gz",
+              "linux-arm64": "ChromeMultiProfile-linux-arm64.tar.gz",
+          }
+          assets = {}
+          for key, filename in mapping.items():
+              matches = [p for p in root.rglob(filename) if p.is_file()]
+              if not matches:
+                  raise FileNotFoundError(f"Missing built artifact: {filename}")
+              src = matches[0]
+              dst = out_dir / filename
+              shutil.copy2(src, dst)
+              h = hashlib.sha256()
+              with open(dst, "rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              assets[key] = {
+                  "name": filename,
+                  "url": f"https://github.com/{repo}/releases/download/latest/{filename}",
+                  "sha256": h.hexdigest(),
+                  "size": dst.stat().st_size,
+              }
+
+          manifest = {
+              "version": "1.0.0",
+              "commit": short_sha,
+              "build_time": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "changelog": changelog,
+              "assets": assets,
+          }
+          (out_dir / "version.json").write_text(
+              json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+          )
+          print(json.dumps(manifest, indent=2, ensure_ascii=False))
+          PY
+      - name: Publish rolling 'latest' GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          CHANGELOG="$(git log -1 --pretty=%s)"
+          NOTES="$(printf 'Phiên bản build tự động từ commit `%s`.\n\n**Thay đổi gần nhất:** %s\n\nHỗ trợ cập nhật 1-Click ngay trong ứng dụng cho:\n- Windows x64 (`ChromeMultiProfile-windows-x64.zip`)\n- Ubuntu x64 (`ChromeMultiProfile-linux-x64.tar.gz`)\n- Ubuntu ARM64 / aarch64 (`ChromeMultiProfile-linux-arm64.tar.gz`)\n' "$SHORT_SHA" "$CHANGELOG")"
+
+          gh release delete latest --cleanup-tag -y 2>/dev/null || true
+          gh release create latest \
+            release_publish/ChromeMultiProfile-windows-x64.zip \
+            release_publish/ChromeMultiProfile-linux-x64.tar.gz \
+            release_publish/ChromeMultiProfile-linux-arm64.tar.gz \
+            release_publish/version.json \
+            --target "$GITHUB_SHA" \
+            --title "Chrome Multi-Profile v1.0.0 (${SHORT_SHA})" \
+            --notes "$NOTES" \
+            --latest

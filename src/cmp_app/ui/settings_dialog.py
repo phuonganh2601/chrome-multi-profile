@@ -274,8 +274,8 @@ class SettingsDialog(QDialog):
 
         layout.addWidget(mode_group)
 
-        # Persistent Data Directory info
-        data_group = QGroupBox("Thư mục lưu cấu hình && dữ liệu Profile (giữ nguyên khi cập nhật app)")
+        # Persistent Data Directory & App Version / 1-Click Update
+        data_group = QGroupBox("Ứng dụng && Thư mục dữ liệu Profile (giữ nguyên khi cập nhật)")
         data_form = QFormLayout(data_group)
         data_row = QHBoxLayout()
         data_path_edit = QLineEdit(str(self._data_dir))
@@ -288,10 +288,31 @@ class SettingsDialog(QDialog):
         data_row.addWidget(data_path_edit, 1)
         data_row.addWidget(open_data_btn)
         data_form.addRow("Nơi lưu config.json:", data_row)
+
+        from cmp_app.updater import current_asset_key, current_build_label
+
+        ver_row = QHBoxLayout()
+        self.app_version_label = QLabel(f"{current_build_label()}  ·  {current_asset_key()}")
+        self.app_version_label.setProperty("role", "muted")
+        self.check_update_btn = QPushButton("Kiểm tra cập nhật")
+        self.check_update_btn.setIcon(get_icon("download", size=14))
+        self.check_update_btn.setIconSize(QSize(14, 14))
+        self.check_update_btn.setFixedSize(160, 32)
+        self.check_update_btn.setProperty("variant", "primary")
+        self.check_update_btn.clicked.connect(self._on_check_update_clicked)
+        ver_row.addWidget(self.app_version_label, 1)
+        ver_row.addWidget(self.check_update_btn)
+        data_form.addRow("Phiên bản app:", ver_row)
+
         layout.addWidget(data_group)
 
         layout.addStretch()
         return page
+
+    def _on_check_update_clicked(self) -> None:
+        parent_win = self.parent()
+        if parent_win is not None and hasattr(parent_win, "check_for_app_update"):
+            parent_win.check_for_app_update(silent=False)  # type: ignore[attr-defined]
 
     def _open_data_dir(self) -> None:
         from PySide6.QtCore import QUrl

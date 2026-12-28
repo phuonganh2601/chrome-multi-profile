@@ -275,6 +275,8 @@ class BrowserProcessManager:
                 cmd.append("--window-position=-32000,-32000")
                 cmd.append(f"--window-size={init_w},860")
             if sys.platform.startswith("linux"):
+                # Prevent SIGBUS / renderer crashes when /dev/shm is small on Ubuntu VPS
+                cmd.append("--disable-dev-shm-usage")
                 cmd.append("--ozone-platform=x11")
                 cmd.append(f"--class={wm_class}")
 
