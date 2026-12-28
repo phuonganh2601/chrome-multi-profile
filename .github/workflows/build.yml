@@ -90,6 +90,7 @@ jobs:
         with:
           path: release_assets
           merge-multiple: true
+          skip-decompress: true
       - name: Generate version.json manifest with SHA-256 checksums
         env:
           GITHUB_REPO: ${{ github.repository }}
