@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import shutil
 import stat
 import subprocess
@@ -124,12 +125,22 @@ def detect_browsers(data_dir: Path | None = None) -> list[BrowserBinaryInfo]:
     return results
 
 
+def _cft_platform_key() -> str:
+    """Return the Chrome for Testing platform key for the current OS and CPU architecture."""
+    if sys.platform == "win32":
+        return "win64"
+    machine = platform.machine().lower()
+    if machine in ("aarch64", "arm64"):
+        return "linux-arm64"
+    return "linux64"
+
+
 def download_chrome_for_testing(
     dest_root: Path | None = None,
     progress_cb: Callable[[str, int], None] | None = None,
 ) -> Path:
-    """Download the latest Stable Chrome for Testing build for Windows or Linux."""
-    platform_key = "win64" if sys.platform == "win32" else "linux64"
+    """Download the latest Stable Chrome for Testing build for Windows or Linux (x64 & arm64)."""
+    platform_key = _cft_platform_key()
     target_root = get_browsers_root(dest_root)
 
     if progress_cb:

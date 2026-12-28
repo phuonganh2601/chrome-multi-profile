@@ -2,6 +2,7 @@
 """Cross-platform PyInstaller spec for Chrome Multi-Profile Manager (Windows & Ubuntu)."""
 
 import os
+import platform
 import sys
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_submodules
@@ -20,10 +21,10 @@ hiddenimports = [
 extra_binaries = []
 
 if sys.platform.startswith("linux"):
-    hiddenimports.extend(["Xlib", "Xlib.display", "Xlib.X"])
+    hiddenimports.extend(["Xlib", "Xlib.display", "Xlib.X", "Xlib.Xatom"])
 
     # Bundle small, ABI-stable XCB utility libraries needed by Qt 6.5+ libqxcb.so
-    # so the Linux archive runs out-of-the-box on clean Ubuntu VPS installs.
+    # so the Linux archive runs out-of-the-box on clean Ubuntu VPS installs (x86_64 & aarch64).
     _XCB_HELPER_SONAMES = (
         "libxcb-cursor.so.0",
         "libxcb-icccm.so.4",
@@ -36,9 +37,15 @@ if sys.platform.startswith("linux"):
         "libxkbcommon.so.0",
         "libxkbcommon-x11.so.0",
     )
+    _MACHINE = platform.machine().lower()
+    if _MACHINE in ("aarch64", "arm64"):
+        _MULTIARCH = "aarch64-linux-gnu"
+    else:
+        _MULTIARCH = "x86_64-linux-gnu"
+
     _LIB_SEARCH_DIRS = (
-        Path("/lib/x86_64-linux-gnu"),
-        Path("/usr/lib/x86_64-linux-gnu"),
+        Path(f"/lib/{_MULTIARCH}"),
+        Path(f"/usr/lib/{_MULTIARCH}"),
         Path("/usr/lib64"),
         Path("/usr/lib"),
     )

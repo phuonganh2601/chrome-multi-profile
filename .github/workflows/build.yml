@@ -39,6 +39,10 @@ jobs:
             artifact_name: ChromeMultiProfile-linux-x64.tar.gz
             artifact_path: dist/ChromeMultiProfile-linux-x64.tar.gz
             archive_artifact: false
+          - os: ubuntu-24.04-arm
+            artifact_name: ChromeMultiProfile-linux-arm64.tar.gz
+            artifact_path: dist/ChromeMultiProfile-linux-arm64.tar.gz
+            archive_artifact: false
           - os: windows-latest
             artifact_name: ChromeMultiProfile-windows-x64
             artifact_path: dist/ChromeMultiProfile

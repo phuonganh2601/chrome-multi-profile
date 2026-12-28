@@ -122,6 +122,20 @@ def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path) -> None:
         assert not win.portrait_tab_btn.isHidden()
         assert win.tab_bar.isHidden()
 
+        # Verify manual 1:1 right-edge resize tracks cursor delta accurately (no jump to max right)
+        from PySide6.QtCore import QPoint, QRect
+
+        win.setGeometry(QRect(0, 0, 700, 800))
+        win._manual_resize_edges = Qt.Edge.RightEdge
+        win._manual_resize_origin = QPoint(699, 300)
+        win._manual_resize_start_geom = QRect(win.geometry())
+        win._apply_manual_resize(QPoint(779, 300))  # +80px right
+        assert win.width() == 780
+        win._apply_manual_resize(QPoint(599, 300))  # -100px left from start
+        assert win.width() == 600
+        win._manual_resize_edges = Qt.Edge(0)
+        win._apply_portrait_geometry()
+
         # Verify Pull/Reload live status banner helpers
         win.dashboard_tab.set_pull_busy(True)
         assert not win.dashboard_tab.pull_reload_btn.isEnabled()

@@ -338,21 +338,74 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
 }
 
 QScrollBar:horizontal {
-    background: #0F172A;
-    height: 10px;
+    background: #1E293B;
+    height: 14px;
     margin: 0px;
-    border-top: 1px solid #1E293B;
+    border-top: 1px solid #334155;
 }
 QScrollBar::handle:horizontal {
-    background: #475569;
+    background: #64748B;
     border-radius: 5px;
-    min-width: 40px;
+    min-width: 48px;
+    margin: 2px;
 }
 QScrollBar::handle:horizontal:hover {
-    background: #64748B;
+    background: #94A3B8;
 }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
     width: 0px;
+}
+
+QScrollArea#BrowserStageScroll QScrollBar:horizontal {
+    background: #1E293B;
+    height: 18px;
+    margin: 0px 28px 0px 28px;
+    border-top: 1px solid #475569;
+}
+QScrollArea#BrowserStageScroll QScrollBar::handle:horizontal {
+    background: #3B82F6;
+    border: 1px solid #60A5FA;
+    border-radius: 6px;
+    min-width: 72px;
+    margin: 2px 4px;
+}
+QScrollArea#BrowserStageScroll QScrollBar::handle:horizontal:hover {
+    background: #60A5FA;
+    border-color: #93C5FD;
+}
+QScrollArea#BrowserStageScroll QScrollBar::handle:horizontal:pressed {
+    background: #2563EB;
+    border-color: #3B82F6;
+}
+QScrollArea#BrowserStageScroll QScrollBar::sub-line:horizontal {
+    subcontrol-origin: margin;
+    subcontrol-position: left;
+    width: 28px;
+    background: #0F172A;
+    border-top: 1px solid #475569;
+    border-right: 1px solid #334155;
+}
+QScrollArea#BrowserStageScroll QScrollBar::add-line:horizontal {
+    subcontrol-origin: margin;
+    subcontrol-position: right;
+    width: 28px;
+    background: #0F172A;
+    border-top: 1px solid #475569;
+    border-left: 1px solid #334155;
+}
+QScrollArea#BrowserStageScroll QScrollBar::sub-line:horizontal:hover,
+QScrollArea#BrowserStageScroll QScrollBar::add-line:horizontal:hover {
+    background: #334155;
+}
+QScrollArea#BrowserStageScroll QScrollBar::left-arrow:horizontal,
+QScrollArea#BrowserStageScroll QScrollBar::right-arrow:horizontal {
+    width: 0px;
+    height: 0px;
+    background: transparent;
+}
+QScrollArea#BrowserStageScroll QScrollBar::add-page:horizontal,
+QScrollArea#BrowserStageScroll QScrollBar::sub-page:horizontal {
+    background: #1E293B;
 }
 
 QSplitter::handle {

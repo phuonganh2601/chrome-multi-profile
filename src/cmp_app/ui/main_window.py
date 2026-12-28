@@ -7,13 +7,15 @@ import sys
 import uuid
 from datetime import datetime
 
-from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
     QColor,
     QKeySequence,
     QMouseEvent,
+    QPainter,
+    QPolygon,
     QResizeEvent,
     QShortcut,
 )
@@ -28,9 +30,12 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QScrollBar,
     QSizePolicy,
     QSplitter,
     QStackedWidget,
+    QStyle,
+    QStyleOptionSlider,
     QTabBar,
     QVBoxLayout,
     QWidget,
@@ -53,10 +58,43 @@ from cmp_app.ui.profile_dialog import ProfileDialog
 from cmp_app.ui.settings_dialog import SettingsDialog
 from cmp_app.ui.workers import FunctionWorker
 
-_RESIZE_MARGIN = 5
+_RESIZE_MARGIN = 6
 PORTRAIT_DEFAULT_WIDTH = 700
 LANDSCAPE_VISIBLE_PANES = 3
 _PANE_DIVIDER_PX = 2
+
+
+class _LandscapeHScrollBar(QScrollBar):
+    """High-contrast 18px horizontal scrollbar with crisp painted ◀ / ▶ step buttons."""
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        opt = QStyleOptionSlider()
+        self.initStyleOption(opt)
+        sub_rect = self.style().subControlRect(
+            QStyle.ComplexControl.CC_ScrollBar, opt, QStyle.SubControl.SC_ScrollBarSubLine, self
+        )
+        add_rect = self.style().subControlRect(
+            QStyle.ComplexControl.CC_ScrollBar, opt, QStyle.SubControl.SC_ScrollBarAddLine, self
+        )
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#E2E8F0"))
+        for rect, direction in ((sub_rect, -1), (add_rect, 1)):
+            if rect.width() < 10 or rect.height() < 10:
+                continue
+            cx = rect.center().x()
+            cy = rect.center().y() + 1
+            poly = QPolygon(
+                [
+                    QPoint(cx + direction * 4, cy),
+                    QPoint(cx - direction * 3, cy - 4),
+                    QPoint(cx - direction * 3, cy + 4),
+                ]
+            )
+            painter.drawPolygon(poly)
+        painter.end()
 
 
 def _format_web_tab_title(web_title: str, fallback_name: str, max_len: int = 18) -> str:
@@ -163,6 +201,9 @@ class MainWindow(QMainWindow):
         self._app_minimized: bool = False
         self._tick_counter: int = 0
         self._manual_drag_offset: QPoint | None = None
+        self._manual_resize_edges: Qt.Edge = Qt.Edge(0)
+        self._manual_resize_origin: QPoint | None = None
+        self._manual_resize_start_geom: QRect | None = None
 
         self._build_ui()
         self._setup_shortcuts()
@@ -249,7 +290,7 @@ class MainWindow(QMainWindow):
             self.max_btn.setIcon(get_icon("win_restore", color="#CBD5E1", size=15))
             self.max_btn.setToolTip("Khôi phục kích thước cửa sổ")
         else:
-            self._root_layout.setContentsMargins(3, 0, 3, 3)
+            self._root_layout.setContentsMargins(5, 0, 5, 5)
             self.max_btn.setIcon(get_icon("win_max", color="#CBD5E1", size=15))
             self.max_btn.setToolTip("Phóng to cửa sổ")
         self.dashboard_tab.set_orientation_state(self._is_portrait, self._config.portrait_width)
@@ -277,7 +318,7 @@ class MainWindow(QMainWindow):
             edges |= Qt.Edge.LeftEdge
         elif x >= w - _RESIZE_MARGIN:
             edges |= Qt.Edge.RightEdge
-        if y <= 3:
+        if y <= 4:
             edges |= Qt.Edge.TopEdge
         elif y >= h - _RESIZE_MARGIN:
             edges |= Qt.Edge.BottomEdge
@@ -302,6 +343,39 @@ class MainWindow(QMainWindow):
         else:
             self.unsetCursor()
 
+    def _apply_manual_resize(self, global_pos: QPoint) -> None:
+        """Resize the frameless window 1:1 with the real mouse cursor (no X11 WM jump glitches)."""
+        if (
+            self._manual_resize_edges == Qt.Edge(0)
+            or self._manual_resize_origin is None
+            or self._manual_resize_start_geom is None
+        ):
+            return
+        dx = global_pos.x() - self._manual_resize_origin.x()
+        dy = global_pos.y() - self._manual_resize_origin.y()
+        start = self._manual_resize_start_geom
+        left, top, right, bottom = start.left(), start.top(), start.right(), start.bottom()
+        min_w = max(360, self.minimumWidth())
+        min_h = max(480, self.minimumHeight())
+
+        screen = self.screen() or QApplication.primaryScreen()
+        avail = screen.availableGeometry() if screen is not None else QRect(0, 0, 3840, 2160)
+
+        edges = self._manual_resize_edges
+        if edges & Qt.Edge.RightEdge:
+            right = max(left + min_w - 1, min(avail.right(), start.right() + dx))
+        elif edges & Qt.Edge.LeftEdge:
+            left = min(right - min_w + 1, max(avail.left(), start.left() + dx))
+
+        if edges & Qt.Edge.BottomEdge:
+            bottom = max(top + min_h - 1, min(avail.bottom(), start.bottom() + dy))
+        elif edges & Qt.Edge.TopEdge:
+            top = min(bottom - min_h + 1, max(avail.top(), start.top() + dy))
+
+        new_geom = QRect(QPoint(left, top), QPoint(right, bottom))
+        if new_geom != self.geometry():
+            self.setGeometry(new_geom)
+
     def _on_window_state_changed(self) -> None:
         self._sync_window_chrome_state()
         now_minimized = self.isMinimized()
@@ -316,7 +390,8 @@ class MainWindow(QMainWindow):
 
     def event(self, ev: QEvent) -> bool:
         if ev.type() == QEvent.Type.HoverMove:
-            self._update_resize_cursor(ev.position().toPoint())  # type: ignore[attr-defined]
+            if self._manual_resize_edges == Qt.Edge(0):
+                self._update_resize_cursor(ev.position().toPoint())  # type: ignore[attr-defined]
         elif ev.type() == QEvent.Type.WindowStateChange:
             QTimer.singleShot(0, self._on_window_state_changed)
         return super().event(ev)
@@ -330,13 +405,23 @@ class MainWindow(QMainWindow):
         if event.button() == Qt.MouseButton.LeftButton:
             edges = self._hit_test_edges(event.position().toPoint())
             if edges != Qt.Edge(0):
-                handle = self.windowHandle()
-                if handle is not None and handle.startSystemResize(edges):
-                    event.accept()
-                    return
+                # Manual 1:1 coordinate resize avoids X11 _NET_WM_MOVERESIZE cursor/width jumps
+                # seen on Ubuntu xRDP / VNC / remote desktop sessions.
+                self._manual_resize_edges = edges
+                self._manual_resize_origin = event.globalPosition().toPoint()
+                self._manual_resize_start_geom = QRect(self.geometry())
+                event.accept()
+                return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if (
+            self._manual_resize_edges != Qt.Edge(0)
+            and (event.buttons() & Qt.MouseButton.LeftButton)
+        ):
+            self._apply_manual_resize(event.globalPosition().toPoint())
+            event.accept()
+            return
         if self._manual_drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
             self.move(event.globalPosition().toPoint() - self._manual_drag_offset)
             event.accept()
@@ -345,6 +430,9 @@ class MainWindow(QMainWindow):
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         self._manual_drag_offset = None
+        self._manual_resize_edges = Qt.Edge(0)
+        self._manual_resize_origin = None
+        self._manual_resize_start_geom = None
         super().mouseReleaseEvent(event)
 
     # --- UI Construction ---
@@ -356,7 +444,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self._root_frame)
 
         self._root_layout = QVBoxLayout(self._root_frame)
-        self._root_layout.setContentsMargins(3, 0, 3, 3)
+        self._root_layout.setContentsMargins(5, 0, 5, 5)
         self._root_layout.setSpacing(0)
 
         # --- Comfortable Unified 42px Title + Pinned Home + Tab Bar ---
@@ -478,6 +566,8 @@ class MainWindow(QMainWindow):
         # Scrollable stage: Portrait shows 1 full-width tab (no scroll),
         # Landscape shows all open tabs side-by-side at 1/3 screen width with horizontal scroll!
         self.browser_scroll = QScrollArea()
+        self.browser_scroll.setObjectName("BrowserStageScroll")
+        self.browser_scroll.setHorizontalScrollBar(_LandscapeHScrollBar(Qt.Orientation.Horizontal))
         self.browser_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.browser_scroll.setWidgetResizable(True)
         self.browser_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -756,6 +846,10 @@ class MainWindow(QMainWindow):
             tab.setMaximumWidth(pane_w)
         # Only show trailing dark spacer when fewer than 3 panes are open
         self._stage_spacer.setVisible(len(open_tabs) < LANDSCAPE_VISIBLE_PANES)
+        hbar = self.browser_scroll.horizontalScrollBar()
+        if hbar is not None:
+            hbar.setSingleStep(max(120, pane_w // 2))
+            hbar.setPageStep(pane_w)
 
     def _sync_browser_stage_layout(self, focus_profile_id: str = "") -> None:
         """Synchronize Portrait single-tab or Landscape 1/3-width scrollable strip."""

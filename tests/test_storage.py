@@ -139,3 +139,19 @@ def test_chrome_throttle_hidden_tabs_flags_toggle(tmp_path: Path) -> None:
         assert "--window-size=800,860" in args_unthrottled
     finally:
         pm.shutdown()
+
+
+def test_cft_platform_key_arm64_and_x64(monkeypatch: pytest.MonkeyPatch) -> None:
+    import platform
+    import sys
+    from cmp_app.browser.discovery import _cft_platform_key
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(platform, "machine", lambda: "aarch64")
+    assert _cft_platform_key() == "linux-arm64"
+
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    assert _cft_platform_key() == "linux64"
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _cft_platform_key() == "win64"

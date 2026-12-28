@@ -5,7 +5,23 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(dirname "$SCRIPT_DIR")"
 cd "$ROOT_DIR"
 
-echo "==> Building standalone Linux bundle with PyInstaller..."
+UNAME_M="$(uname -m)"
+case "$UNAME_M" in
+  aarch64|arm64)
+    ARCH_TAG="arm64"
+    MULTIARCH="aarch64-linux-gnu"
+    ;;
+  x86_64|amd64)
+    ARCH_TAG="x64"
+    MULTIARCH="x86_64-linux-gnu"
+    ;;
+  *)
+    ARCH_TAG="$UNAME_M"
+    MULTIARCH="${UNAME_M}-linux-gnu"
+    ;;
+esac
+
+echo "==> Building standalone Linux (${ARCH_TAG} / ${UNAME_M}) bundle with PyInstaller..."
 
 if [ ! -d ".venv" ]; then
   python3 -m venv .venv
@@ -20,7 +36,7 @@ if find dist/ChromeMultiProfile -maxdepth 4 \( -name 'libglib-2.0.so*' -o -name 
   echo "ERROR: libglib-2.0, libmount, or libqgtk3 was unexpectedly bundled!"
   exit 1
 fi
-if [ -e /lib/x86_64-linux-gnu/libxcb-cursor.so.0 ] || [ -e /usr/lib/x86_64-linux-gnu/libxcb-cursor.so.0 ]; then
+if [ -e "/lib/${MULTIARCH}/libxcb-cursor.so.0" ] || [ -e "/usr/lib/${MULTIARCH}/libxcb-cursor.so.0" ]; then
   if [ ! -e dist/ChromeMultiProfile/_internal/libxcb-cursor.so.0 ]; then
     echo "ERROR: libxcb-cursor.so.0 was not bundled into _internal/!"
     exit 1
@@ -99,5 +115,6 @@ echo ""
 echo "Build complete: dist/ChromeMultiProfile/ChromeMultiProfile"
 
 # Package into single .tar.gz for distribution
-tar -czf dist/ChromeMultiProfile-linux-x64.tar.gz -C dist ChromeMultiProfile
-echo "Archive created: dist/ChromeMultiProfile-linux-x64.tar.gz"
+ARCHIVE_PATH="dist/ChromeMultiProfile-linux-${ARCH_TAG}.tar.gz"
+tar -czf "$ARCHIVE_PATH" -C dist ChromeMultiProfile
+echo "Archive created: ${ARCHIVE_PATH}"
