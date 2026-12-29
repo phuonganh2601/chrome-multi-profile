@@ -54,6 +54,57 @@ def _find_chrome() -> str | None:
     return None
 
 
+def test_reload_extension_via_pipe_never_uninstalls() -> None:
+    """Ensure reload_extension_via_pipe reloads in-place without calling Extensions.uninstall."""
+    from cmp_app.browser.cdp_client import CdpClient
+
+    sent: list[tuple[str, dict | None]] = []
+    client = CdpClient()
+
+    def _fake_send(method: str, params=None, **_kwargs):
+        sent.append((method, params))
+        if method == "Extensions.loadUnpacked":
+            return {"id": "a" * 32}
+        return {}
+
+    client.send = _fake_send  # type: ignore[method-assign]
+    new_id = client.reload_extension_via_pipe("/tmp/shared_ext", previous_extension_id="a" * 32)
+    assert new_id == "a" * 32
+    assert [m for m, _ in sent] == ["Extensions.loadUnpacked"]
+
+
+def _eval_in_extension_sw(cdp, ext_id: str, expression: str):
+    import time
+
+    for _ in range(25):
+        targets = cdp.send("Target.getTargets").get("targetInfos") or []
+        sw = [
+            t
+            for t in targets
+            if t.get("type") == "service_worker" and ext_id in (t.get("url") or "")
+        ]
+        if sw:
+            attached = cdp.send(
+                "Target.attachToTarget",
+                {"targetId": sw[0]["targetId"], "flatten": True},
+            )
+            sid = attached["sessionId"]
+            try:
+                res = cdp.send(
+                    "Runtime.evaluate",
+                    {"expression": expression, "awaitPromise": True, "returnByValue": True},
+                    session_id=sid,
+                )
+                return (res.get("result") or {}).get("value")
+            finally:
+                try:
+                    cdp.send("Target.detachFromTarget", {"sessionId": sid})
+                except Exception:
+                    pass
+        time.sleep(0.2)
+    raise AssertionError(f"Service worker not found for extension {ext_id}")
+
+
 @pytest.mark.skipif(_find_chrome() is None, reason="Google Chrome / Chromium not installed")
 def test_real_chrome_cdp_pipe_load_and_hot_reload_mv3_extension(tmp_path: Path) -> None:
     chrome_bin = _find_chrome()
@@ -68,12 +119,13 @@ def test_real_chrome_cdp_pipe_load_and_hot_reload_mv3_extension(tmp_path: Path) 
                 "manifest_version": 3,
                 "name": "CMP Test Extension",
                 "version": "1.0.0",
+                "permissions": ["storage"],
                 "background": {"service_worker": "bg.js"},
             }
         ),
         encoding="utf-8",
     )
-    (ext_dir / "bg.js").write_text("console.log('v1.0.0');\n", encoding="utf-8")
+    (ext_dir / "bg.js").write_text("self.__TEST_VER = '1.0.0';\n", encoding="utf-8")
 
     store = ConfigStore(data_dir=tmp_path / "app_data")
     proxy_mgr = ProxyBridgeManager()
@@ -100,6 +152,17 @@ def test_real_chrome_cdp_pipe_load_and_hot_reload_mv3_extension(tmp_path: Path) 
         assert len(state.extension_id) == 32, f"Expected 32-char Chrome ext ID, got: {state.extension_id!r}, logs={logs}"
         first_id = state.extension_id
 
+        # Save user settings in chrome.storage.local before reloading
+        _eval_in_extension_sw(
+            state.cdp,
+            first_id,
+            "chrome.storage.local.set({savedConfig: 'keep_across_reload'})",
+        )
+        stored_before = _eval_in_extension_sw(
+            state.cdp, first_id, "chrome.storage.local.get('savedConfig')"
+        )
+        assert stored_before == {"savedConfig": "keep_across_reload"}
+
         # Simulate updating extension files after git pull
         manifest_file.write_text(
             json.dumps(
@@ -107,17 +170,26 @@ def test_real_chrome_cdp_pipe_load_and_hot_reload_mv3_extension(tmp_path: Path) 
                     "manifest_version": 3,
                     "name": "CMP Test Extension",
                     "version": "1.0.1",
+                    "permissions": ["storage"],
                     "background": {"service_worker": "bg.js"},
                 }
             ),
             encoding="utf-8",
         )
-        (ext_dir / "bg.js").write_text("console.log('v1.0.1');\n", encoding="utf-8")
+        (ext_dir / "bg.js").write_text("self.__TEST_VER = '1.0.1';\n", encoding="utf-8")
 
         ok, msg = browser_mgr.reload_extension(app_cfg, profile)
         assert ok, f"Reload failed: {msg}"
         assert "1.0.1" in msg
         assert state.extension_id == first_id
+
+        # Verify updated script loaded AND chrome.storage.local survived 100% intact
+        loaded_ver = _eval_in_extension_sw(state.cdp, first_id, "self.__TEST_VER")
+        stored_after = _eval_in_extension_sw(
+            state.cdp, first_id, "chrome.storage.local.get('savedConfig')"
+        )
+        assert loaded_ver == "1.0.1"
+        assert stored_after == {"savedConfig": "keep_across_reload"}
 
         # Also test reload_all_extensions
         all_res = browser_mgr.reload_all_extensions(app_cfg)

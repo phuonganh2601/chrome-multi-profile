@@ -223,14 +223,14 @@ class CdpClient:
     def reload_extension_via_pipe(
         self, extension_path: str, previous_extension_id: str = ""
     ) -> str:
-        """Reload an unpacked extension cleanly over CDP pipe without restarting Chrome."""
-        if previous_extension_id:
-            try:
-                self.uninstall_extension(previous_extension_id)
-                time.sleep(0.15)
-            except CdpError:
-                # Extension may have already been removed manually by user
-                pass
+        """Reload an unpacked extension in-place over CDP pipe while preserving all extension storage.
+
+        IMPORTANT: Never call Extensions.uninstall here — uninstalling wipes chrome.storage.local,
+        chrome.storage.sync, IndexedDB, and per-extension settings tied to the extension ID.
+        Calling Extensions.loadUnpacked directly on the same path reloads manifest and scripts
+        in-place while preserving the extension ID and all saved data.
+        """
+        _ = previous_extension_id
         return self.load_unpacked_extension(extension_path)
 
     def reload_extension_via_extensions_page(self, extension_id: str = "") -> int:
