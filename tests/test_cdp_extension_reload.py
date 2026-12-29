@@ -44,6 +44,7 @@ def test_profile_preferences_disable_translate_and_spellcheck(tmp_path: Path) ->
     assert data["autofill"]["profile_enabled"] is False
     assert data["autofill"]["credit_card_enabled"] is False
     assert data["signin"]["allowed"] is False
+    assert data["download_bubble"]["partial_view_enabled"] is False
 
 
 def _find_chrome() -> str | None:

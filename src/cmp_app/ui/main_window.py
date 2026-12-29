@@ -1806,6 +1806,7 @@ class MainWindow(QMainWindow):
                 app = QApplication.instance()
                 if app is not None:
                     app.quit()
+                QTimer.singleShot(150, lambda: os._exit(0))
             except Exception as exc:
                 self._tick_timer.start()
                 self.append_log(f"[Lỗi] Không thể khởi chạy trình cập nhật: {exc}")

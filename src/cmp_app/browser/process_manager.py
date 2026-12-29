@@ -113,6 +113,10 @@ def apply_chrome_profile_preferences(user_data_dir: Path) -> Path:
         "sync_promo": {
             "show_on_first_run_allowed": False,
         },
+        # Prevent Chrome Download Bubble completion popup from sticking over embedded App-Mode tabs
+        "download_bubble": {
+            "partial_view_enabled": False,
+        },
     }
     _deep_merge(prefs, overrides)
 

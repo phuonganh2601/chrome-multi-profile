@@ -163,4 +163,6 @@ def test_build_updater_scripts_linux_and_windows(
     bat_script = updater.build_updater_script(staged, install, tmp_path, old_pid=999999)
     assert bat_script.name == "apply_update.bat"
     text = bat_script.read_text(encoding="utf-8")
-    assert "robocopy" in text and "/MIR" in text and f"{APP_NAME}.exe" in text
+    assert "robocopy.exe" in text and "/MIR" in text and f"{APP_NAME}.exe" in text
+    assert "findstr.exe" in text and "ping.exe" in text and "tasklist.exe" in text
+    assert "| find " not in text and "timeout /t" not in text

@@ -276,27 +276,32 @@ def build_updater_script(
             f'set "DST_DIR={install_dir}"\r\n'
             f'set "APP_EXE={exe_path}"\r\n'
             f'set "WORK_ROOT={work_root}"\r\n'
+            'set "LOG_FILE=%TEMP%\\cmp_update_last.log"\r\n'
+            'set "SYS32=%SystemRoot%\\System32"\r\n'
             "\r\n"
+            '>"%LOG_FILE%" echo [%DATE% %TIME%] Starting update for PID %OLD_PID%...\r\n'
             "set /a TRIES=0\r\n"
             ":wait_exit\r\n"
-            'tasklist /FI "PID eq %OLD_PID%" 2>NUL | find /I "%OLD_PID%" >NUL\r\n'
+            '"%SYS32%\\tasklist.exe" /FI "PID eq %OLD_PID%" /NH 2>NUL | "%SYS32%\\findstr.exe" /C:"%OLD_PID%" >NUL\r\n'
             "if errorlevel 1 goto do_copy\r\n"
             "set /a TRIES+=1\r\n"
             "if %TRIES% GEQ 30 goto do_copy\r\n"
-            "timeout /t 1 /nobreak >NUL\r\n"
+            '"%SYS32%\\ping.exe" -n 2 127.0.0.1 >NUL\r\n'
             "goto wait_exit\r\n"
             "\r\n"
             ":do_copy\r\n"
-            "timeout /t 1 /nobreak >NUL\r\n"
-            'robocopy "%SRC_DIR%" "%DST_DIR%" /MIR /R:5 /W:1 /NFL /NDL /NJH /NJS /NP >NUL\r\n'
+            '"%SYS32%\\ping.exe" -n 2 127.0.0.1 >NUL\r\n'
+            '>>"%LOG_FILE%" echo Mirroring "%SRC_DIR%" -> "%DST_DIR%"\r\n'
+            '"%SYS32%\\robocopy.exe" "%SRC_DIR%" "%DST_DIR%" /MIR /R:5 /W:1 /NFL /NDL /NJH /NJS /NP >>"%LOG_FILE%" 2>&1\r\n'
             "if errorlevel 8 goto fail\r\n"
-            'start "" "%APP_EXE%"\r\n'
-            "timeout /t 2 /nobreak >NUL\r\n"
-            'rmdir /s /q "%WORK_ROOT%" >NUL 2>&1\r\n'
+            '>>"%LOG_FILE%" echo Update OK. Launching "%APP_EXE%"\r\n'
+            'start "" /D "%DST_DIR%" "%APP_EXE%"\r\n'
+            'start "" /B "%SYS32%\\cmd.exe" /c "%SYS32%\\ping.exe -n 4 127.0.0.1 >NUL & rmdir /s /q "%WORK_ROOT%" >NUL 2>&1"\r\n'
             "exit /b 0\r\n"
             "\r\n"
             ":fail\r\n"
-            'start "" "%APP_EXE%"\r\n'
+            '>>"%LOG_FILE%" echo Robocopy failed (code %ERRORLEVEL%). Relaunching previous app.\r\n'
+            'start "" /D "%DST_DIR%" "%APP_EXE%"\r\n'
             "exit /b 1\r\n"
         )
         script_path.write_text(script_content, encoding="utf-8")
@@ -373,16 +378,25 @@ def launch_updater_and_replace(
     script_path = build_updater_script(staged_app_dir, install_dir, work_root, pid)
 
     if sys.platform == "win32":
+        # IMPORTANT: Do NOT combine CREATE_NO_WINDOW with DETACHED_PROCESS — Win32 forbids
+        # mixing them and causes piped child tools (like find/tasklist) to spawn visible black
+        # console windows. CREATE_NO_WINDOW + SW_HIDE keeps the entire .bat pipeline invisible.
         creationflags = (
             getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-            | getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
         )
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = 0  # SW_HIDE
+        cmd_exe = os.path.join(
+            os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe"
+        )
         subprocess.Popen(
-            ["cmd.exe", "/c", str(script_path)],
+            [cmd_exe, "/c", str(script_path)],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            startupinfo=si,
             creationflags=creationflags,
             close_fds=True,
         )
