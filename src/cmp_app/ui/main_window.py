@@ -143,23 +143,44 @@ class _DragStripWidget(QWidget):
     """Draggable area inside the unified 42px tab bar that moves/maximizes the frameless window."""
 
     drag_requested = Signal(QPoint)
+    drag_moved = Signal(QPoint)
+    drag_finished = Signal()
     double_clicked = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self._dragging = False
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumWidth(20)
+        self.setMinimumWidth(28)
         self.setStyleSheet("background-color: transparent;")
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = True
             self.drag_requested.emit(event.globalPosition().toPoint())
             event.accept()
             return
         super().mousePressEvent(event)
 
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._dragging and (event.buttons() & Qt.MouseButton.LeftButton):
+            self.drag_moved.emit(event.globalPosition().toPoint())
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if self._dragging:
+            self._dragging = False
+            self.drag_finished.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = False
+            self.drag_finished.emit()
             self.double_clicked.emit()
             event.accept()
             return
@@ -170,10 +191,13 @@ class _UnifiedTabBar(QTabBar):
     """Comfortable tab bar supporting empty-space window drag, double-click max, and right-click menus."""
 
     empty_drag_requested = Signal(QPoint)
+    empty_drag_moved = Signal(QPoint)
+    empty_drag_finished = Signal()
     empty_double_clicked = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self._empty_dragging = False
         self.setDrawBase(False)
         self.setExpanding(False)
         self.setUsesScrollButtons(True)
@@ -183,13 +207,31 @@ class _UnifiedTabBar(QTabBar):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton and self.tabAt(event.position().toPoint()) == -1:
+            self._empty_dragging = True
             self.empty_drag_requested.emit(event.globalPosition().toPoint())
             event.accept()
             return
         super().mousePressEvent(event)
 
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._empty_dragging and (event.buttons() & Qt.MouseButton.LeftButton):
+            self.empty_drag_moved.emit(event.globalPosition().toPoint())
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if self._empty_dragging:
+            self._empty_dragging = False
+            self.empty_drag_finished.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton and self.tabAt(event.position().toPoint()) == -1:
+            self._empty_dragging = False
+            self.empty_drag_finished.emit()
             self.empty_double_clicked.emit()
             event.accept()
             return
@@ -335,14 +377,24 @@ class MainWindow(QMainWindow):
         self._sync_portrait_dropdown()
 
     def _start_window_drag(self, global_pos: QPoint) -> None:
+        """Start 1:1 manual window drag preserving exact cursor grip offset (never warps cursor to 0,0)."""
         if self.isMaximized():
+            max_geom = self.frameGeometry()
+            ratio = (global_pos.x() - max_geom.left()) / max(1, max_geom.width())
+            ratio = max(0.05, min(0.95, ratio))
+            local_y = max(4, min(38, global_pos.y() - max_geom.top()))
             self.showNormal()
             self._sync_window_chrome_state()
-        handle = self.windowHandle()
-        if handle is not None and handle.startSystemMove():
-            self._manual_drag_offset = None
-            return
+            restored_w = max(self.minimumWidth(), self.width())
+            self.move(int(global_pos.x() - restored_w * ratio), int(global_pos.y() - local_y))
         self._manual_drag_offset = global_pos - self.frameGeometry().topLeft()
+
+    def _update_window_drag(self, global_pos: QPoint) -> None:
+        if self._manual_drag_offset is not None:
+            self.move(global_pos - self._manual_drag_offset)
+
+    def _end_window_drag(self) -> None:
+        self._manual_drag_offset = None
 
     def _hit_test_edges(self, local_pos: QPoint) -> Qt.Edge:
         if self.isMaximized():
@@ -511,6 +563,8 @@ class MainWindow(QMainWindow):
         self.tab_bar.currentChanged.connect(self._on_active_tab_changed)
         self.tab_bar.tabBarClicked.connect(self._on_profile_tab_clicked)
         self.tab_bar.empty_drag_requested.connect(self._start_window_drag)
+        self.tab_bar.empty_drag_moved.connect(self._update_window_drag)
+        self.tab_bar.empty_drag_finished.connect(self._end_window_drag)
         self.tab_bar.empty_double_clicked.connect(self.toggle_maximize)
         self.tab_bar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tab_bar.customContextMenuRequested.connect(self._on_tab_bar_context_menu)
@@ -541,9 +595,11 @@ class MainWindow(QMainWindow):
 
         # Always-available drag grip right before ─ □ × (works even when 10 tabs fill the bar)
         self._drag_strip = _DragStripWidget()
-        self._drag_strip.setFixedSize(20, 41)
+        self._drag_strip.setFixedSize(28, 41)
         self._drag_strip.setToolTip("Kéo để di chuyển cửa sổ (nhấp đúp để phóng to)")
         self._drag_strip.drag_requested.connect(self._start_window_drag)
+        self._drag_strip.drag_moved.connect(self._update_window_drag)
+        self._drag_strip.drag_finished.connect(self._end_window_drag)
         self._drag_strip.double_clicked.connect(self.toggle_maximize)
         bar_lay.addWidget(self._drag_strip, 0)
 

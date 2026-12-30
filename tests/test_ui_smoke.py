@@ -134,6 +134,15 @@ def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path) -> None:
         win._apply_manual_resize(QPoint(599, 300))  # -100px left from start
         assert win.width() == 600
         win._manual_resize_edges = Qt.Edge(0)
+
+        # Verify manual 1:1 window drag keeps exact cursor offset (never jumps window top-left to cursor)
+        win.move(100, 50)
+        win._start_window_drag(QPoint(420, 70))  # grip at local (320, 20)
+        assert win._manual_drag_offset == QPoint(320, 20)
+        win._update_window_drag(QPoint(520, 120))  # move cursor +100,+50
+        assert win.pos() == QPoint(200, 100)
+        win._end_window_drag()
+        assert win._manual_drag_offset is None
         win._apply_portrait_geometry()
 
         # Verify Pull/Reload live status banner helpers
