@@ -1840,7 +1840,11 @@ class MainWindow(QMainWindow):
         prof = self._find_profile(profile_id)
         if prof is None:
             return
-        self._run_worker(self._browser_manager.reload_page, profile=prof)
+        self._run_worker(
+            self._browser_manager.reload_page,
+            profile=prof,
+            app_config=self._config,
+        )
 
     def reload_single_extension(self, profile_id: str) -> None:
         prof = self._find_profile(profile_id)
@@ -1861,6 +1865,7 @@ class MainWindow(QMainWindow):
             on_ok=_done,
             app_config=self._config,
             profile=prof,
+            source="reload_single",
         )
 
     def reload_all_extensions(self) -> None:
@@ -1909,6 +1914,7 @@ class MainWindow(QMainWindow):
             on_ok=_done,
             on_err=_err,
             app_config=self._config,
+            source="reload_all",
         )
 
     def pull_github_and_reload_all(self) -> None:
@@ -1931,7 +1937,14 @@ class MainWindow(QMainWindow):
             sync_res = GitHubExtensionSync.sync(self._config.extension)
             reload_res: dict[str, tuple[bool, str]] = {}
             if sync_res.ok and self._browser_manager.list_running_ids():
-                reload_res = self._browser_manager.reload_all_extensions(self._config)
+                reload_res = self._browser_manager.reload_all_extensions(
+                    self._config,
+                    source="pull_and_reload",
+                    git_changed=sync_res.changed,
+                    old_commit=sync_res.old_commit,
+                    new_commit=sync_res.new_commit,
+                    commit_message=sync_res.commit_message,
+                )
             return sync_res, reload_res
 
         def _done(payload: tuple[SyncResult, dict[str, tuple[bool, str]]]) -> None:

@@ -323,9 +323,206 @@ def test_real_chrome_crash_recovery_signal_localstorage_and_extension(tmp_path: 
         ext_stored = _eval_in_extension_sw(
             state.cdp,
             state.extension_id,
-            f"chrome.storage.local.get({json.dumps(CRASH_RECOVERY_STORAGE_KEY)})",
+            f"(async () => await chrome.storage.local.get({json.dumps(CRASH_RECOVERY_STORAGE_KEY)}))()",
         )
         assert ext_stored == {CRASH_RECOVERY_STORAGE_KEY: payload}
+    finally:
+        browser_mgr.stop_all()
+        proxy_mgr.shutdown()
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.skipif(_find_chrome() is None, reason="Google Chrome / Chromium not installed")
+def test_real_chrome_extension_reload_and_page_f5_dispatch_signal(tmp_path: Path) -> None:
+    """Verify Pull & Reload (even when gitChanged=False) and page F5 deliver cmp_extension_reloaded on the NEW document."""
+    import http.server
+    import threading
+    from cmp_app.browser.cdp_client import (
+        EXTENSION_RELOAD_EVENT_NAME,
+        EXTENSION_RELOAD_STORAGE_KEY,
+    )
+
+    chrome_bin = _find_chrome()
+    assert chrome_bin is not None
+
+    load_counter = {"n": 0}
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            load_counter["n"] += 1
+            cur_load = load_counter["n"]
+            body = (
+                "<!doctype html><html><head><title>Reload Signal Test</title></head><body>"
+                "<script>"
+                f"window.__loadNum = {cur_load};"
+                "window.__reloadEvents = [];"
+                f"window.addEventListener({json.dumps(EXTENSION_RELOAD_EVENT_NAME)}, (e) => {{"
+                "  window.__reloadEvents.push(e.detail);"
+                "});"
+                "</script><h1>Loaded</h1></body></html>"
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    srv_thread.start()
+
+    ext_dir = tmp_path / "shared_ext"
+    ext_dir.mkdir()
+    manifest_file = ext_dir / "manifest.json"
+    manifest_file.write_text(
+        json.dumps(
+            {
+                "manifest_version": 3,
+                "name": "CMP Reload Signal Ext",
+                "version": "1.0.0",
+                "permissions": ["storage"],
+                "background": {"service_worker": "bg.js"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (ext_dir / "bg.js").write_text("self.__VER = '1.0.0';\n", encoding="utf-8")
+
+    store = ConfigStore(data_dir=tmp_path / "app_data")
+    proxy_mgr = ProxyBridgeManager()
+    browser_mgr = BrowserProcessManager(store, proxy_mgr)
+    profile = ProfileConfig(
+        name="Reload Signal Profile",
+        startup_url=f"http://127.0.0.1:{port}/",
+        extra_args="--no-sandbox --disable-gpu",
+    )
+    app_cfg = AppConfig(
+        chrome_binary_path=chrome_bin,
+        extension_load_mode=ExtensionLoadMode.CDP_PIPE,
+        extension=ExtensionConfig(shared_dir=str(ext_dir), auto_reload_tabs_after_ext_reload=True),
+        profiles=[profile],
+    )
+
+    def _read_page_state(cdp):
+        pages = cdp._find_web_page_targets(timeout=5.0)
+        assert pages
+        attached = cdp.send(
+            "Target.attachToTarget",
+            {"targetId": pages[0]["targetId"], "flatten": True},
+        )
+        sid = attached["sessionId"]
+        try:
+            res = cdp.send(
+                "Runtime.evaluate",
+                {
+                    "expression": (
+                        f"({{ loadNum: window.__loadNum, "
+                        f"ls: JSON.parse(localStorage.getItem({json.dumps(EXTENSION_RELOAD_STORAGE_KEY)}) || 'null'), "
+                        "events: window.__reloadEvents })"
+                    ),
+                    "returnByValue": True,
+                },
+                session_id=sid,
+            )
+            return (res.get("result") or {}).get("value")
+        finally:
+            cdp.send("Target.detachFromTarget", {"sessionId": sid})
+
+    try:
+        state = browser_mgr.start_profile(app_cfg, profile, headless=True)
+        assert state.status == ProfileStatus.RUNNING
+        assert state.cdp is not None
+
+        # Wait until initial page finished loading
+        initial = None
+        for _ in range(30):
+            try:
+                initial = _read_page_state(state.cdp)
+                if initial and initial.get("loadNum"):
+                    break
+            except Exception:
+                pass
+            import time
+
+            time.sleep(0.15)
+        assert initial is not None and initial["loadNum"] >= 1
+
+        # 1. Pull & Reload with new commit -> page reloads & NEW document receives signal
+        manifest_file.write_text(
+            json.dumps(
+                {
+                    "manifest_version": 3,
+                    "name": "CMP Reload Signal Ext",
+                    "version": "1.0.2",
+                    "permissions": ["storage"],
+                    "background": {"service_worker": "bg.js"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        (ext_dir / "bg.js").write_text("self.__VER = '1.0.2';\n", encoding="utf-8")
+
+        res_map = browser_mgr.reload_all_extensions(
+            app_cfg,
+            source="pull_and_reload",
+            git_changed=True,
+            old_commit="111aaaa",
+            new_commit="222bbbb",
+            commit_message="Update handler",
+        )
+        assert res_map[profile.id][0] is True
+
+        after_pull = _read_page_state(state.cdp)
+        assert after_pull["loadNum"] > initial["loadNum"]
+        ls_pull = after_pull["ls"]
+        assert ls_pull["reloaded"] is True
+        assert ls_pull["source"] == "pull_and_reload"
+        assert ls_pull["profileId"] == profile.id
+        assert ls_pull["extensionVersion"] == "1.0.2"
+        assert ls_pull["gitChanged"] is True
+        assert ls_pull["oldCommit"] == "111aaaa"
+        assert ls_pull["newCommit"] == "222bbbb"
+        assert ls_pull["commitMessage"] == "Update handler"
+        assert ls_pull["pageReloaded"] is True
+        assert after_pull["events"] == [ls_pull]
+
+        ext_stored = _eval_in_extension_sw(
+            state.cdp,
+            state.extension_id,
+            f"(async () => await chrome.storage.local.get({json.dumps(EXTENSION_RELOAD_STORAGE_KEY)}))()",
+        )
+        assert ext_stored == {EXTENSION_RELOAD_STORAGE_KEY: ls_pull}
+
+        # 2. Pull & Reload with gitChanged=False -> STILL reloads & fires signal
+        res_map2 = browser_mgr.reload_all_extensions(
+            app_cfg,
+            source="pull_and_reload",
+            git_changed=False,
+            old_commit="222bbbb",
+            new_commit="222bbbb",
+        )
+        assert res_map2[profile.id][0] is True
+        after_noop_pull = _read_page_state(state.cdp)
+        assert after_noop_pull["loadNum"] > after_pull["loadNum"]
+        assert after_noop_pull["ls"]["gitChanged"] is False
+        assert after_noop_pull["ls"]["source"] == "pull_and_reload"
+        assert after_noop_pull["events"] == [after_noop_pull["ls"]]
+
+        # 3. Direct browser page reload (F5) -> ALSO fires cmp_extension_reloaded with source="page_reload"
+        reloaded_cnt = browser_mgr.reload_page(profile, app_config=app_cfg)
+        assert reloaded_cnt == 1
+        after_f5 = _read_page_state(state.cdp)
+        assert after_f5["loadNum"] > after_noop_pull["loadNum"]
+        assert after_f5["ls"]["reloaded"] is True
+        assert after_f5["ls"]["source"] == "page_reload"
+        assert after_f5["ls"]["pageReloaded"] is True
+        assert after_f5["events"] == [after_f5["ls"]]
     finally:
         browser_mgr.stop_all()
         proxy_mgr.shutdown()

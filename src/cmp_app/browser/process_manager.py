@@ -11,10 +11,13 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
+import uuid
 
 from cmp_app.browser.cdp_client import CdpClient, CdpError
 from cmp_app.browser.cdp_pipe import PipeLaunchedProcess, launch_chrome_with_cdp_pipe
@@ -423,14 +426,79 @@ class BrowserProcessManager:
             self._cleanup_state_locked(state, keep_error=True)
             raise
 
-    def reload_page(self, profile: ProfileConfig) -> int:
-        """Reload open HTML page(s) inside a running profile."""
+    @staticmethod
+    def _build_reload_payload(
+        profile: ProfileConfig,
+        *,
+        source: str,
+        extension_id: str = "",
+        ext_name: str = "",
+        ext_version: str = "",
+        git_changed: bool | None = None,
+        old_commit: str = "",
+        new_commit: str = "",
+        commit_message: str = "",
+        page_reloaded: bool = False,
+    ) -> dict[str, Any]:
+        now_dt = datetime.now(timezone.utc)
+        return {
+            "reloaded": True,
+            "source": source,
+            "profileId": profile.id,
+            "profileName": profile.name,
+            "extensionId": extension_id,
+            "extensionName": ext_name,
+            "extensionVersion": ext_version,
+            "gitChanged": git_changed,
+            "oldCommit": old_commit,
+            "newCommit": new_commit,
+            "commitMessage": commit_message,
+            "pageReloaded": bool(page_reloaded),
+            "timestamp": int(now_dt.timestamp() * 1000),
+            "isoTime": now_dt.isoformat(),
+        }
+
+    def reload_page(
+        self,
+        profile: ProfileConfig,
+        *,
+        app_config: AppConfig | None = None,
+    ) -> int:
+        """Reload open HTML page(s) inside a running profile and notify the extension."""
         with self._lock:
             state = self._states.get(profile.id)
             if not self.is_running(profile.id) or state is None or state.cdp is None:
                 return 0
-        count = state.cdp.reload_open_pages()
+            cdp = state.cdp
+            ext_id = state.extension_id
+
+        token = uuid.uuid4().hex
+        stamped = cdp.stamp_pre_reload_token(token)
+        count = cdp.reload_open_pages()
         self._log(f"[{profile.name}] Đã tải lại trang web ({count} tab).")
+        if count > 0:
+            ext_name = ""
+            ext_ver = ""
+            if app_config is not None:
+                ext_info = GitHubExtensionSync.inspect_extension(app_config.extension)
+                if ext_info.valid:
+                    ext_name = ext_info.name
+                    ext_ver = ext_info.version
+            payload = self._build_reload_payload(
+                profile,
+                source="page_reload",
+                extension_id=ext_id,
+                ext_name=ext_name,
+                ext_version=ext_ver,
+                page_reloaded=True,
+            )
+            ok, sig_msg = cdp.dispatch_extension_reload_signal(
+                payload,
+                extension_id=ext_id,
+                wait_ready_timeout=12.0,
+                ignore_window_token=token if stamped else "",
+            )
+            self._log(f"[{profile.name}] {'[OK]' if ok else '[Cảnh báo]'} {sig_msg}")
         return count
 
     def get_page_title(self, profile_id: str) -> str:
@@ -509,12 +577,23 @@ class BrowserProcessManager:
         )
         return True, f"[{profile.name}] Đã tự tải lại tab bị crash. {sig_msg}" if ok else f"[{profile.name}] Đã tự tải lại tab bị crash ({sig_msg})."
 
-    def reload_extension(self, app_config: AppConfig, profile: ProfileConfig) -> tuple[bool, str]:
-        """Reload shared extension on a single running profile without closing Chrome."""
+    def reload_extension(
+        self,
+        app_config: AppConfig,
+        profile: ProfileConfig,
+        *,
+        source: str = "reload_single",
+        git_changed: bool | None = None,
+        old_commit: str = "",
+        new_commit: str = "",
+        commit_message: str = "",
+    ) -> tuple[bool, str]:
+        """Reload shared extension on a single running profile without closing Chrome, then signal extension."""
         with self._lock:
             state = self._states.get(profile.id)
             if not self.is_running(profile.id) or state is None or state.cdp is None:
                 return False, f"[{profile.name}] Profile chưa chạy."
+            cdp = state.cdp
 
         ext_info = GitHubExtensionSync.inspect_extension(app_config.extension)
         if not ext_info.valid:
@@ -522,44 +601,105 @@ class BrowserProcessManager:
 
         ext_path = str(ext_info.resolved_path)
         try:
-            if state.cdp.mode == "pipe":
-                new_id = state.cdp.reload_extension_via_pipe(ext_path, state.extension_id)
+            should_reload_pages = bool(app_config.extension.auto_reload_tabs_after_ext_reload)
+            pre_reload_token = uuid.uuid4().hex if should_reload_pages else ""
+            stamped = cdp.stamp_pre_reload_token(pre_reload_token) if pre_reload_token else False
+
+            if cdp.mode == "pipe":
+                new_id = cdp.reload_extension_via_pipe(ext_path, state.extension_id)
                 state.extension_id = new_id
-                reloaded_pages = 0
-                if app_config.extension.auto_reload_tabs_after_ext_reload:
-                    reloaded_pages = state.cdp.reload_open_pages()
-                msg = (
+                reloaded_pages = cdp.reload_open_pages() if should_reload_pages else 0
+                base_msg = (
                     f"[{profile.name}] Reload extension '{ext_info.name}' v{ext_info.version} "
                     f"thành công (ID: {new_id}, F5 {reloaded_pages} tab)."
                 )
-                self._log(msg)
-                return True, msg
             else:
-                count = state.cdp.reload_extension_via_extensions_page(state.extension_id)
-                reloaded_pages = 0
-                if app_config.extension.auto_reload_tabs_after_ext_reload:
-                    reloaded_pages = state.cdp.reload_open_pages()
-                msg = (
+                count = cdp.reload_extension_via_extensions_page(state.extension_id)
+                reloaded_pages = cdp.reload_open_pages() if should_reload_pages else 0
+                base_msg = (
                     f"[{profile.name}] Reload {count} unpacked extension thành công "
                     f"(F5 {reloaded_pages} tab)."
                 )
-                self._log(msg)
-                return True, msg
+
+            if reloaded_pages == 0:
+                time.sleep(0.35)
+
+            payload = self._build_reload_payload(
+                profile,
+                source=source,
+                extension_id=state.extension_id,
+                ext_name=ext_info.name,
+                ext_version=ext_info.version,
+                git_changed=git_changed,
+                old_commit=old_commit,
+                new_commit=new_commit or ext_info.git_commit,
+                commit_message=commit_message,
+                page_reloaded=reloaded_pages > 0,
+            )
+            sig_ok, sig_msg = cdp.dispatch_extension_reload_signal(
+                payload,
+                extension_id=state.extension_id,
+                wait_ready_timeout=12.0 if reloaded_pages > 0 else 2.5,
+                ignore_window_token=pre_reload_token if (stamped and reloaded_pages > 0) else "",
+            )
+            self._log(base_msg)
+            self._log(f"[{profile.name}] {'[OK]' if sig_ok else '[Cảnh báo]'} {sig_msg}")
+            return True, base_msg
         except Exception as exc:
             err = f"[{profile.name}] Reload extension thất bại: {exc}"
             self._log(err)
             return False, err
 
     def reload_all_extensions(
-        self, app_config: AppConfig
+        self,
+        app_config: AppConfig,
+        *,
+        source: str = "reload_all",
+        git_changed: bool | None = None,
+        old_commit: str = "",
+        new_commit: str = "",
+        commit_message: str = "",
     ) -> dict[str, tuple[bool, str]]:
-        """Reload shared extension across all currently running profiles."""
-        results: dict[str, tuple[bool, str]] = {}
+        """Reload shared extension across all currently running profiles (concurrently)."""
         profile_map = {p.id: p for p in app_config.profiles}
-        for profile_id in self.list_running_ids():
-            prof = profile_map.get(profile_id)
-            if prof is not None:
-                results[profile_id] = self.reload_extension(app_config, prof)
+        targets = [
+            profile_map[pid]
+            for pid in self.list_running_ids()
+            if pid in profile_map
+        ]
+        if not targets:
+            return {}
+        if len(targets) == 1:
+            prof = targets[0]
+            return {
+                prof.id: self.reload_extension(
+                    app_config,
+                    prof,
+                    source=source,
+                    git_changed=git_changed,
+                    old_commit=old_commit,
+                    new_commit=new_commit,
+                    commit_message=commit_message,
+                )
+            }
+
+        results: dict[str, tuple[bool, str]] = {}
+        with ThreadPoolExecutor(max_workers=min(len(targets), MAX_PROFILES)) as pool:
+            futures = {
+                prof.id: pool.submit(
+                    self.reload_extension,
+                    app_config,
+                    prof,
+                    source=source,
+                    git_changed=git_changed,
+                    old_commit=old_commit,
+                    new_commit=new_commit,
+                    commit_message=commit_message,
+                )
+                for prof in targets
+            }
+            for pid, fut in futures.items():
+                results[pid] = fut.result()
         return results
 
     def hot_update_proxy(self, profile: ProfileConfig) -> None:
