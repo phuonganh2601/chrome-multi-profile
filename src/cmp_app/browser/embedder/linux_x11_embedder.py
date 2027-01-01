@@ -237,6 +237,21 @@ class LinuxX11WindowEmbedder(WindowEmbedder):
         except Exception:
             pass
 
+    def set_background_wake(self, browser_win_id: int, wake: bool) -> None:
+        """Toggle ONLY _NET_WM_STATE_HIDDEN while keeping the X11 window unmapped & invisible.
+
+        Allows a hidden tab recovering from Aw, Snap! / crash to reload at full speed and run
+        extension scripts without flashing or stealing focus from the active tab, then sleep again.
+        """
+        if not self.is_available() or not self.is_window_alive(browser_win_id):
+            return
+        try:
+            browser_win = self._display.create_resource_object("window", browser_win_id)
+            self._set_wm_hidden_state(browser_win, not wake)
+            self._display.flush()
+        except Exception:
+            pass
+
     def focus(self, browser_win_id: int) -> None:
         if not self.is_available() or not self.is_window_alive(browser_win_id):
             return

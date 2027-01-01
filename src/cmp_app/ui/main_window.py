@@ -1263,12 +1263,31 @@ class MainWindow(QMainWindow):
                 self._poll_cdp_page_title(profile_id)
 
             if (
-                check_renderers
+                self._config.auto_reload_on_crash
+                and not self._app_closing
                 and profile_id not in self._stopping_profiles
-                and profile_id not in self._health_check_inflight
                 and self._browser_manager.is_running(profile_id)
             ):
-                self._probe_renderer_health(profile_id)
+                # Instant (<800ms) detection for Inspector.targetCrashed or "Aw, Snap!" window title
+                low_title = (native_title or "").lower()
+                is_aw_snap_title = any(
+                    m in low_title for m in ("aw, snap", "ôi, hỏng", "he's dead, jim")
+                )
+                if self._browser_manager.has_pending_crash_event(profile_id):
+                    prof = self._find_profile(profile_id)
+                    if prof is not None:
+                        self._renderer_fail_counts[profile_id] = 0
+                        self._handle_renderer_crash(prof, "target_crashed")
+                        continue
+                elif is_aw_snap_title:
+                    prof = self._find_profile(profile_id)
+                    if prof is not None:
+                        self._renderer_fail_counts[profile_id] = 0
+                        self._handle_renderer_crash(prof, "aw_snap_title")
+                        continue
+
+                if check_renderers and profile_id not in self._health_check_inflight:
+                    self._probe_renderer_health(profile_id)
 
     def _record_crash_and_get_backoff(
         self, profile_id: str, *, now: float | None = None
@@ -1308,6 +1327,21 @@ class MainWindow(QMainWindow):
             "isoTime": now_dt.isoformat(),
         }
 
+    def _release_recovery_wake_later(self, profile_id: str, delay_ms: int = 1500) -> None:
+        """Let a recovered hidden tab run its extension post-crash logic briefly, then sleep again."""
+
+        def _sleep_if_still_idle() -> None:
+            if profile_id in self._recovering_profiles:
+                return
+            tab = self._tabs_by_profile.get(profile_id)
+            if tab is not None:
+                tab.set_recovery_wake(False)
+
+        if delay_ms <= 0:
+            _sleep_if_still_idle()
+        else:
+            QTimer.singleShot(delay_ms, _sleep_if_still_idle)
+
     def _handle_process_crash(self, prof: ProfileConfig, info: ExitedProfileInfo) -> None:
         """Auto-restart a profile whose Chrome process crashed unexpectedly."""
         allowed, backoff_ms, crash_count = self._record_crash_and_get_backoff(prof.id)
@@ -1329,6 +1363,7 @@ class MainWindow(QMainWindow):
         )
         tab = self._tabs_by_profile.get(prof.id)
         if tab is not None:
+            tab.set_recovery_wake(True)
             tab.show_crash_recovering(
                 f"Chrome bị crash ({exit_txt}) — đang tự mở lại sau {wait_s}s...",
                 "Sau khi tải lại xong, tín hiệu sẽ được ghi vào localStorage['cmp_crash_recovery'] cho Extension.",
@@ -1345,6 +1380,39 @@ class MainWindow(QMainWindow):
             lambda p=prof, pl=payload: self._restart_crashed_profile(p, pl),
         )
 
+    def _escalate_to_process_restart(
+        self, prof: ProfileConfig, payload: dict[str, Any], reason: str
+    ) -> None:
+        """Tier 3 fallback: kill a wedged/unrecoverable Chrome instance and relaunch it cleanly."""
+        self.append_log(
+            f"[Khôi phục] [{prof.name}] Nấc 3: Không thể hồi phục tab tại chỗ ({reason}) — "
+            "đang đóng tiến trình Chrome cũ và khởi động lại toàn bộ profile..."
+        )
+        tab = self._tabs_by_profile.get(prof.id)
+        if tab is not None:
+            tab.set_recovery_wake(True)
+            tab.show_crash_recovering(
+                f"Đang khởi động lại Chrome cho {prof.name} sau lỗi {reason}...",
+                "Sau khi tải lại xong, tín hiệu sẽ được ghi vào localStorage['cmp_crash_recovery'] cho Extension.",
+            )
+
+        def _stopped(_res=None) -> None:
+            if self._app_closing or prof.id in self._stopping_profiles:
+                self._recovering_profiles.discard(prof.id)
+                return
+            self._restart_crashed_profile(prof, payload)
+
+        def _stop_err(err: str) -> None:
+            self.append_log(f"[Cảnh báo] [{prof.name}] Đóng Chrome cũ gặp lỗi ({err}), vẫn thử mở lại...")
+            _stopped()
+
+        self._run_worker(
+            self._browser_manager.stop_profile,
+            on_ok=_stopped,
+            on_err=_stop_err,
+            profile_id=prof.id,
+        )
+
     def _restart_crashed_profile(self, prof: ProfileConfig, payload: dict[str, Any]) -> None:
         """Execute scheduled Chrome restart after a process crash and deliver extension signal."""
         if (
@@ -1358,6 +1426,7 @@ class MainWindow(QMainWindow):
         latest_prof = self._find_profile(prof.id) or prof
         tab = self._tabs_by_profile.get(latest_prof.id)
         if tab is not None:
+            tab.set_recovery_wake(True)
             tab.show_crash_recovering(f"Đang khởi động lại Chrome cho {latest_prof.name}...")
 
         def _on_restarted(state: ProfileRuntimeState) -> None:
@@ -1376,6 +1445,7 @@ class MainWindow(QMainWindow):
 
         def _on_restart_err(err: str) -> None:
             self._recovering_profiles.discard(latest_prof.id)
+            self._release_recovery_wake_later(latest_prof.id, delay_ms=0)
             self.append_log(
                 f"[Lỗi] [{latest_prof.name}] Tự khởi động lại sau crash thất bại: {err}"
             )
@@ -1397,13 +1467,16 @@ class MainWindow(QMainWindow):
             ok, msg = res
             prefix = "[OK]" if ok else "[Cảnh báo]"
             self.append_log(f"{prefix} [{prof.name}] {msg}")
+            self._release_recovery_wake_later(prof.id, delay_ms=1500)
+
+        def _err(err: str) -> None:
+            self.append_log(f"[Cảnh báo] [{prof.name}] Gửi tín hiệu sau crash thất bại: {err}")
+            self._release_recovery_wake_later(prof.id, delay_ms=0)
 
         self._run_worker(
             self._browser_manager.notify_crash_recovery,
             on_ok=_done,
-            on_err=lambda err: self.append_log(
-                f"[Cảnh báo] [{prof.name}] Gửi tín hiệu sau crash thất bại: {err}"
-            ),
+            on_err=_err,
             profile_id=prof.id,
             payload=payload,
         )
@@ -1428,7 +1501,12 @@ class MainWindow(QMainWindow):
 
             fails = self._renderer_fail_counts.get(profile_id, 0) + 1
             self._renderer_fail_counts[profile_id] = fails
-            immediate = reason in ("target_crashed", "chrome_error_page")
+            immediate = reason in (
+                "target_crashed",
+                "chrome_error_page",
+                "aw_snap_title",
+                "cdp_closed",
+            )
             if immediate or fails >= _RENDERER_FAIL_THRESHOLD:
                 self._renderer_fail_counts[profile_id] = 0
                 prof = self._find_profile(profile_id)
@@ -1446,7 +1524,7 @@ class MainWindow(QMainWindow):
         )
 
     def _handle_renderer_crash(self, prof: ProfileConfig, reason: str) -> None:
-        """Reload a crashed/frozen tab in-place and deliver the extension crash signal."""
+        """Recover a crashed/Aw-Snap tab (invisibly waking hidden X11 tabs) with Tier 3 restart fallback."""
         allowed, _backoff_ms, crash_count = self._record_crash_and_get_backoff(prof.id)
         if not allowed:
             self.append_log(
@@ -1456,10 +1534,6 @@ class MainWindow(QMainWindow):
             return
 
         self._recovering_profiles.add(prof.id)
-        self.append_log(
-            f"[Crash] [{prof.name}] Phát hiện tab/renderer bị crash ({reason}, lần #{crash_count}) — "
-            "đang tự tải lại trang và gửi tín hiệu cho Extension..."
-        )
         payload = self._build_crash_payload(
             prof,
             reason=f"renderer_crash:{reason}",
@@ -1467,15 +1541,35 @@ class MainWindow(QMainWindow):
             exit_code=None,
         )
 
+        # If CDP itself is broken/closed, escalate straight to Tier 3 full Chrome restart
+        if reason == "cdp_closed" or reason.startswith("cdp_error"):
+            self._escalate_to_process_restart(prof, payload, reason)
+            return
+
+        tab = self._tabs_by_profile.get(prof.id)
+        was_hidden = tab is not None and not tab._is_active_tab
+        if tab is not None:
+            tab.set_recovery_wake(True)
+        hidden_note = " (tab đang ẩn — tạm đánh thức ngầm để tải lại)" if was_hidden else ""
+        self.append_log(
+            f"[Crash] [{prof.name}] Phát hiện tab/renderer bị crash ({reason}, lần #{crash_count})"
+            f"{hidden_note} — đang tự tải lại trang và gửi tín hiệu cho Extension..."
+        )
+
         def _done(res: tuple[bool, str]) -> None:
-            self._recovering_profiles.discard(prof.id)
             ok, msg = res
-            self.append_log(f"{'[Khôi phục]' if ok else '[Cảnh báo]'} {msg}")
-            self._poll_cdp_page_title(prof.id)
+            if ok:
+                self._recovering_profiles.discard(prof.id)
+                self.append_log(f"[Khôi phục] {msg}")
+                self._poll_cdp_page_title(prof.id)
+                self._release_recovery_wake_later(prof.id, delay_ms=1500)
+            else:
+                self.append_log(f"[Cảnh báo] {msg}")
+                self._escalate_to_process_restart(prof, payload, reason)
 
         def _err(err: str) -> None:
-            self._recovering_profiles.discard(prof.id)
-            self.append_log(f"[Cảnh báo] [{prof.name}] Tự tải lại tab sau crash thất bại: {err}")
+            self.append_log(f"[Cảnh báo] [{prof.name}] Tự tải lại tab sau crash lỗi ({err}).")
+            self._escalate_to_process_restart(prof, payload, reason)
 
         self._run_worker(
             self._browser_manager.recover_renderer_crash,

@@ -69,6 +69,7 @@ class EmbeddedBrowserTab(QWidget):
         self._browser_win_id: int = 0
         self._is_embedded: bool = False
         self._is_active_tab: bool = True
+        self._recovery_wake: bool = False
         self._poll_attempts: int = 0
         self._top_crop_px: int = 0
         self._last_stats_text: str = ""
@@ -269,6 +270,9 @@ class EmbeddedBrowserTab(QWidget):
             self._top_crop_px = initial_crop
             self.reattach_big_btn.setVisible(False)
             self._embedder.set_visible(self._browser_win_id, self._is_active_tab)
+            if not self._is_active_tab and self._recovery_wake:
+                # Keep restarted hidden tab unthrottled until initial load + crash signal complete
+                self._embedder.set_background_wake(self._browser_win_id, True)
             if self._is_active_tab:
                 self._embedder.focus(self._browser_win_id)
             self.log_message.emit(
@@ -296,6 +300,20 @@ class EmbeddedBrowserTab(QWidget):
                 self._enforce_embedded_geometry()
                 if focus:
                     self._embedder.focus(self._browser_win_id)
+            elif self._recovery_wake:
+                self._embedder.set_background_wake(self._browser_win_id, True)
+
+    def set_recovery_wake(self, waking: bool) -> None:
+        """Temporarily wake a hidden embedded Chrome window invisibly so crash reload finishes fast."""
+        self._recovery_wake = bool(waking)
+        if not self._is_embedded or not self._browser_win_id:
+            return
+        if self._is_active_tab:
+            return
+        if self._recovery_wake:
+            self._embedder.set_background_wake(self._browser_win_id, True)
+        else:
+            self._embedder.set_visible(self._browser_win_id, False)
 
     def detach(self) -> None:
         self._poll_timer.stop()

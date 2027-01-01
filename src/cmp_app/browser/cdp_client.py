@@ -383,8 +383,61 @@ class CdpClient:
             pages.append(info)
         return pages
 
+    @staticmethod
+    def _is_aw_snap_title(title: str) -> bool:
+        low = (title or "").strip().lower()
+        return any(
+            marker in low
+            for marker in ("aw, snap", "ôi, hỏng", "he's dead, jim", "page unresponsive")
+        )
+
+    def has_crashed_target_event(self) -> bool:
+        """Non-blocking check whether Chrome already emitted Inspector/Target.targetCrashed."""
+        with self._lock:
+            return bool(self._crashed_targets)
+
+    def enable_crash_observer(self, timeout: float = 3.0) -> bool:
+        """Attach a lightweight passive Inspector observer so Aw, Snap! crashes fire instantly even when hidden."""
+        if self._closed:
+            return False
+        try:
+            pages = self._find_web_page_targets(timeout=timeout)
+        except Exception:
+            return False
+        if not pages:
+            return False
+        target_id = str(pages[0].get("targetId") or "")
+        if not target_id:
+            return False
+        prev_sid = getattr(self, "_observer_session_id", "")
+        prev_tid = getattr(self, "_observer_target_id", "")
+        if prev_sid and prev_tid == target_id:
+            return True
+        if prev_sid:
+            try:
+                self.send("Target.detachFromTarget", {"sessionId": prev_sid}, timeout=1.5)
+            except Exception:
+                pass
+            self._observer_session_id = ""
+            self._observer_target_id = ""
+        try:
+            attached = self.send(
+                "Target.attachToTarget",
+                {"targetId": target_id, "flatten": True},
+                timeout=timeout,
+            )
+            sid = str(attached.get("sessionId") or "")
+            if not sid:
+                return False
+            self.send("Inspector.enable", session_id=sid, timeout=timeout)
+            self._observer_session_id = sid
+            self._observer_target_id = target_id
+            return True
+        except Exception:
+            return False
+
     def is_page_responsive(self, timeout: float = 4.0) -> tuple[bool, str]:
-        """Probe whether the active Chrome web renderer is alive and responsive."""
+        """Probe whether the active Chrome web renderer is alive, responsive, and not on Aw Snap / chrome-error."""
         if self._closed:
             return False, "cdp_closed"
         with self._lock:
@@ -402,8 +455,11 @@ class CdpClient:
 
         target = pages[0]
         url = str(target.get("url") or "")
+        title = str(target.get("title") or "")
         if url.startswith("chrome-error://"):
             return False, "chrome_error_page"
+        if self._is_aw_snap_title(title):
+            return False, "aw_snap_title"
 
         target_id = str(target.get("targetId") or "")
         if not target_id:
@@ -421,12 +477,26 @@ class CdpClient:
                 return False, "attach_failed"
             res = self.send(
                 "Runtime.evaluate",
-                {"expression": "1", "returnByValue": True},
+                {
+                    "expression": (
+                        "({ ok: 1, href: String(location.href || ''), "
+                        "docUrl: String(document.URL || ''), "
+                        "title: String(document.title || '') })"
+                    ),
+                    "returnByValue": True,
+                },
                 session_id=sid,
                 timeout=timeout,
             )
             val = (res.get("result") or {}).get("value")
-            if val == 1:
+            if isinstance(val, dict) and val.get("ok") == 1:
+                doc_url = str(val.get("docUrl") or "")
+                href = str(val.get("href") or "")
+                doc_title = str(val.get("title") or "")
+                if doc_url.startswith("chrome-error://") or href.startswith("chrome-error://"):
+                    return False, "chrome_error_page"
+                if self._is_aw_snap_title(doc_title):
+                    return False, "aw_snap_title"
                 return True, ""
             return False, "eval_unexpected"
         except Exception as exc:
@@ -438,9 +508,37 @@ class CdpClient:
                 except Exception:
                     pass
 
+    def _wait_renderer_alive(self, timeout: float = 4.0) -> bool:
+        deadline = time.monotonic() + max(0.5, timeout)
+        while time.monotonic() < deadline and not self._closed:
+            ok, _reason = self.is_page_responsive(timeout=2.0)
+            if ok:
+                return True
+            time.sleep(0.35)
+        return False
+
+    def _reset_observer_session(self) -> None:
+        prev_sid = getattr(self, "_observer_session_id", "")
+        self._observer_session_id = ""
+        self._observer_target_id = ""
+        if prev_sid and not self._closed:
+            try:
+                self.send("Target.detachFromTarget", {"sessionId": prev_sid}, timeout=1.5)
+            except Exception:
+                pass
+
     def recover_web_page(self, startup_url: str) -> bool:
-        """Reload a crashed/dead web page target, or reopen startup_url if no page target exists."""
+        """Recover a crashed/Aw-Snap web page target with 2-tier escalation & liveness verification.
+
+        Tier 1: Page.reload(ignoreCache=True) (or Page.navigate if about:/chrome-error://) + verify alive.
+        Tier 2: Page.navigate(startup_url), then Target.createTarget(startup_url) + close dead target + verify alive.
+        Returns True ONLY when a responsive renderer is verified; otherwise returns False so caller escalates
+        to a full Chrome process restart (Tier 3).
+        """
+        if self._closed:
+            return False
         target_url = (startup_url or "").strip() or "https://www.google.com"
+        self._reset_observer_session()
         with self._lock:
             self._crashed_targets.clear()
 
@@ -452,16 +550,21 @@ class CdpClient:
         if not pages:
             try:
                 self.send("Target.createTarget", {"url": target_url}, timeout=8.0)
-                return True
+                if self._wait_renderer_alive(timeout=4.5):
+                    self.enable_crash_observer()
+                    return True
             except Exception:
-                return False
+                pass
+            return False
 
-        recovered = False
+        old_target_ids: list[str] = []
+        # --- Tier 1: Reload / Navigate existing target(s) ---
         for info in pages:
             target_id = str(info.get("targetId") or "")
             url = str(info.get("url") or "")
             if not target_id:
                 continue
+            old_target_ids.append(target_id)
             sid = ""
             try:
                 attached = self.send(
@@ -472,11 +575,14 @@ class CdpClient:
                 sid = str(attached.get("sessionId") or "")
                 if not sid:
                     continue
+                try:
+                    self.send("Page.setWebLifecycleState", {"state": "active"}, session_id=sid, timeout=2.0)
+                except Exception:
+                    pass
                 if not url or url.startswith(("about:", "chrome-error://")):
                     self.send("Page.navigate", {"url": target_url}, session_id=sid, timeout=8.0)
                 else:
                     self.send("Page.reload", {"ignoreCache": True}, session_id=sid, timeout=8.0)
-                recovered = True
             except Exception:
                 pass
             finally:
@@ -485,7 +591,53 @@ class CdpClient:
                         self.send("Target.detachFromTarget", {"sessionId": sid}, timeout=2.0)
                     except Exception:
                         pass
-        return recovered
+
+        if self._wait_renderer_alive(timeout=4.5):
+            self.enable_crash_observer()
+            return True
+
+        # --- Tier 2a: Explicit Page.navigate(startup_url) on primary target ---
+        if old_target_ids:
+            sid = ""
+            try:
+                attached = self.send(
+                    "Target.attachToTarget",
+                    {"targetId": old_target_ids[0], "flatten": True},
+                    timeout=5.0,
+                )
+                sid = str(attached.get("sessionId") or "")
+                if sid:
+                    self.send("Page.navigate", {"url": target_url}, session_id=sid, timeout=8.0)
+            except Exception:
+                pass
+            finally:
+                if sid:
+                    try:
+                        self.send("Target.detachFromTarget", {"sessionId": sid}, timeout=2.0)
+                    except Exception:
+                        pass
+            if self._wait_renderer_alive(timeout=4.0):
+                self.enable_crash_observer()
+                return True
+
+        # --- Tier 2b: Open a brand-new page target & close the dead Sad-Tab target ---
+        try:
+            created = self.send("Target.createTarget", {"url": target_url}, timeout=8.0)
+            new_tid = str(created.get("targetId") or "")
+            if new_tid:
+                for dead_tid in old_target_ids:
+                    if dead_tid != new_tid:
+                        try:
+                            self.send("Target.closeTarget", {"targetId": dead_tid}, timeout=3.0)
+                        except Exception:
+                            pass
+                if self._wait_renderer_alive(timeout=4.5):
+                    self.enable_crash_observer()
+                    return True
+        except Exception:
+            pass
+
+        return False
 
     def stamp_pre_reload_token(self, token: str) -> bool:
         """Stamp a transient token on the active web page window before calling Page.reload.
@@ -727,62 +879,61 @@ class CdpClient:
         storage_key: str,
         payload_json: str,
         *,
-        wait_sw_timeout: float = 2.5,
+        wait_sw_timeout: float = 3.0,
     ) -> bool:
         """Best-effort write into extension's chrome.storage.local via its MV3 service worker."""
         sw_deadline = time.monotonic() + max(0.5, wait_sw_timeout)
-        sw_target_id = ""
+        storage_key_json = json.dumps(storage_key)
+        js = (
+            "(async () => {"
+            "  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {"
+            f"    await chrome.storage.local.set({{ [{storage_key_json}]: {payload_json} }});"
+            "    return true;"
+            "  }"
+            "  return false;"
+            "})()"
+        )
+
         while time.monotonic() < sw_deadline and not self._closed:
             try:
                 targets = self.send("Target.getTargets", timeout=3.0).get("targetInfos") or []
             except Exception:
                 return False
-            for t in targets:
-                if t.get("type") == "service_worker" and extension_id in str(t.get("url") or ""):
-                    sw_target_id = str(t.get("targetId") or "")
-                    break
-            if sw_target_id:
-                break
-            time.sleep(0.2)
-
-        if not sw_target_id:
-            return False
-
-        sid = ""
-        try:
-            attached = self.send(
-                "Target.attachToTarget",
-                {"targetId": sw_target_id, "flatten": True},
-                timeout=4.0,
-            )
-            sid = str(attached.get("sessionId") or "")
-            if not sid:
-                return False
-            storage_key_json = json.dumps(storage_key)
-            js = (
-                "(async () => {"
-                "  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {"
-                f"    await chrome.storage.local.set({{ [{storage_key_json}]: {payload_json} }});"
-                "    return true;"
-                "  }"
-                "  return false;"
-                "})()"
-            )
-            res = self.send(
-                "Runtime.evaluate",
-                {"expression": js, "awaitPromise": True, "returnByValue": True},
-                session_id=sid,
-                timeout=5.0,
-            )
-            return bool((res.get("result") or {}).get("value"))
-        except Exception:
-            return False
-        finally:
-            if sid:
+            sw_targets = [
+                t
+                for t in targets
+                if t.get("type") == "service_worker" and extension_id in str(t.get("url") or "")
+            ]
+            for sw in sw_targets:
+                sid = ""
                 try:
-                    self.send("Target.detachFromTarget", {"sessionId": sid}, timeout=2.0)
+                    attached = self.send(
+                        "Target.attachToTarget",
+                        {"targetId": str(sw.get("targetId") or ""), "flatten": True},
+                        timeout=3.0,
+                    )
+                    sid = str(attached.get("sessionId") or "")
+                    if not sid:
+                        continue
+                    res = self.send(
+                        "Runtime.evaluate",
+                        {"expression": js, "awaitPromise": True, "returnByValue": True},
+                        session_id=sid,
+                        timeout=4.0,
+                    )
+                    if bool((res.get("result") or {}).get("value")):
+                        return True
                 except Exception:
                     pass
+                finally:
+                    if sid:
+                        try:
+                            self.send("Target.detachFromTarget", {"sessionId": sid}, timeout=2.0)
+                        except Exception:
+                            pass
+            time.sleep(0.25)
+
+        return False
 
     def close_browser(self) -> None:
         try:

@@ -49,6 +49,9 @@ class WindowEmbedder(ABC):
     def set_visible(self, browser_win_id: int, visible: bool) -> None:
         """Show or hide the embedded Chrome window when switching tabs."""
 
+    def set_background_wake(self, browser_win_id: int, wake: bool) -> None:
+        """Temporarily clear/restore OS minimized/hidden throttling while keeping the window visually hidden."""
+
     @abstractmethod
     def focus(self, browser_win_id: int) -> None:
         """Give input focus to the embedded Chrome window."""

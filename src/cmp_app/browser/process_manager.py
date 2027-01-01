@@ -186,7 +186,7 @@ class BrowserProcessManager:
             return [pid for pid in list(self._states) if self.is_running(pid)]
 
     def poll_exited_profiles_detailed(self) -> list[ExitedProfileInfo]:
-        """Detect profiles whose Chrome process exited unexpectedly, returning exit codes."""
+        """Detect profiles whose Chrome process exited unexpectedly or lost its CDP pipe."""
         exited: list[ExitedProfileInfo] = []
         with self._lock:
             for profile_id, state in list(self._states.items()):
@@ -200,6 +200,8 @@ class BrowserProcessManager:
                 elif state.ws_popen is not None:
                     rc = state.ws_popen.poll()
                     dead = rc is not None
+                if not dead and state.cdp is not None and not state.cdp.is_connected:
+                    dead = True
                 if dead:
                     self._cleanup_state_locked(state)
                     exited.append(ExitedProfileInfo(profile_id=profile_id, exit_code=rc))
@@ -418,6 +420,11 @@ class BrowserProcessManager:
                     f"[{profile.name}] Chưa nạp extension: {ext_info.error or 'không hợp lệ'}."
                 )
 
+            try:
+                cdp.enable_crash_observer(timeout=2.0)
+            except Exception:
+                pass
+
             state.status = ProfileStatus.RUNNING
             return state
         except Exception as exc:
@@ -520,6 +527,14 @@ class BrowserProcessManager:
             cdp = state.cdp
         return cdp.measure_chrome_top_inset_px()
 
+    def has_pending_crash_event(self, profile_id: str) -> bool:
+        """Fast, non-blocking check whether Chrome already emitted Inspector/Target.targetCrashed."""
+        with self._lock:
+            state = self._states.get(profile_id)
+            if state is None or state.cdp is None:
+                return False
+            return state.cdp.has_crashed_target_event()
+
     def check_profile_renderer_health(self, profile_id: str) -> tuple[bool, str]:
         """Probe whether a running profile's active web renderer is still responsive."""
         with self._lock:
@@ -527,7 +542,11 @@ class BrowserProcessManager:
             if not self.is_running(profile_id) or state is None or state.cdp is None:
                 return True, ""
             cdp = state.cdp
-        return cdp.is_page_responsive(timeout=4.0)
+        ok, reason = cdp.is_page_responsive(timeout=4.0)
+        if ok:
+            # Ensure passive Inspector.enable observer stays attached after navigations or startup
+            cdp.enable_crash_observer(timeout=2.0)
+        return ok, reason
 
     def notify_crash_recovery(
         self,
@@ -543,6 +562,7 @@ class BrowserProcessManager:
                 return False, "Profile chưa chạy để gửi tín hiệu khôi phục."
             cdp = state.cdp
             ext_id = state.extension_id
+        cdp.enable_crash_observer(timeout=2.0)
         return cdp.dispatch_crash_recovery_signal(
             payload,
             extension_id=ext_id,
@@ -554,9 +574,9 @@ class BrowserProcessManager:
         profile: ProfileConfig,
         payload: dict[str, Any],
         *,
-        wait_ready_timeout: float = 15.0,
+        wait_ready_timeout: float = 18.0,
     ) -> tuple[bool, str]:
-        """Reload/reopen a crashed renderer tab in-place and notify the extension once ready."""
+        """Reload/reopen a crashed Aw-Snap tab in-place (Tier 1+2 verified) and notify the extension."""
         with self._lock:
             state = self._states.get(profile.id)
             if not self.is_running(profile.id) or state is None or state.cdp is None:
@@ -566,16 +586,19 @@ class BrowserProcessManager:
 
         reloaded = cdp.recover_web_page(profile.startup_url)
         if not reloaded:
-            return False, f"[{profile.name}] Không thể tải lại tab bị crash."
+            return False, f"[{profile.name}] Không thể hồi phục tab bị crash bằng CDP (cần khởi động lại Chrome)."
 
-        # Brief pause so Chrome starts navigating/reloading before polling document.readyState
-        time.sleep(0.6)
         ok, sig_msg = cdp.dispatch_crash_recovery_signal(
             payload,
             extension_id=ext_id,
             wait_ready_timeout=wait_ready_timeout,
         )
-        return True, f"[{profile.name}] Đã tự tải lại tab bị crash. {sig_msg}" if ok else f"[{profile.name}] Đã tự tải lại tab bị crash ({sig_msg})."
+        return (
+            True,
+            f"[{profile.name}] Đã tự tải lại tab bị crash. {sig_msg}"
+            if ok
+            else f"[{profile.name}] Đã tự tải lại tab bị crash ({sig_msg}).",
+        )
 
     def reload_extension(
         self,

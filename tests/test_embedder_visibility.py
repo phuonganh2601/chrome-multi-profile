@@ -88,6 +88,20 @@ def test_linux_x11_embedder_sets_and_clears_net_wm_state_hidden() -> None:
     assert 100 not in win.props
     assert win.ops == ["delete_property:100", "map"]
 
+    # Invisible background wake on hidden tab -> clears _NET_WM_STATE_HIDDEN WITHOUT mapping!
+    emb.set_visible(42, False)
+    win.ops.clear()
+    emb.set_background_wake(42, True)
+    assert 100 not in win.props
+    assert win.ops == ["delete_property:100"]
+    assert "map" not in win.ops
+
+    # Put hidden tab back to sleep -> restores _NET_WM_STATE_HIDDEN without touching map state
+    win.ops.clear()
+    emb.set_background_wake(42, False)
+    assert win.props[100] == [200]
+    assert win.ops == ["change_property:100:[200]"]
+
 
 def test_win32_embedder_fires_showwindow_and_swp_visibility_flags() -> None:
     calls: list[tuple[str, Any]] = []

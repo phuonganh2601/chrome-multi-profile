@@ -358,5 +358,30 @@ def test_crash_recovery_watchdog_and_backoff(
         win._on_tick()
         assert scheduled == []
         assert prof.id not in win._tabs_by_profile
+
+        # 4. Hidden tab instant targetCrashed detection & Aw-Snap title detection
+        win._stopping_profiles.clear()
+        win._crash_history.clear()
+        win._total_crash_counts.clear()
+        win._register_browser_tab(prof)
+        win.show_dashboard()  # tab is now hidden!
+        renderer_triggers: list[tuple[str, str]] = []
+        monkeypatch.setattr(win._browser_manager, "poll_exited_profiles_detailed", lambda: [])
+        monkeypatch.setattr(win._browser_manager, "is_running", lambda pid: pid == prof.id)
+        monkeypatch.setattr(win._browser_manager, "has_pending_crash_event", lambda pid: pid == prof.id)
+        monkeypatch.setattr(
+            win,
+            "_handle_renderer_crash",
+            lambda p, reason: renderer_triggers.append((p.id, reason)),
+        )
+        win._on_tick()
+        assert renderer_triggers == [(prof.id, "target_crashed")]
+
+        # Aw, Snap! window title also triggers immediately even without pending CDP event
+        renderer_triggers.clear()
+        monkeypatch.setattr(win._browser_manager, "has_pending_crash_event", lambda _pid: False)
+        monkeypatch.setattr(win._tabs_by_profile[prof.id], "get_window_title", lambda: "Aw, Snap!")
+        win._on_tick()
+        assert renderer_triggers == [(prof.id, "aw_snap_title")]
     finally:
         win.close()

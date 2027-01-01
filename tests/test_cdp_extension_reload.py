@@ -77,33 +77,40 @@ def test_reload_extension_via_pipe_never_uninstalls() -> None:
 def _eval_in_extension_sw(cdp, ext_id: str, expression: str):
     import time
 
+    last_err: Exception | None = None
     for _ in range(25):
-        targets = cdp.send("Target.getTargets").get("targetInfos") or []
+        targets = cdp.send("Target.getTargets", timeout=3.0).get("targetInfos") or []
         sw = [
             t
             for t in targets
             if t.get("type") == "service_worker" and ext_id in (t.get("url") or "")
         ]
         if sw:
-            attached = cdp.send(
-                "Target.attachToTarget",
-                {"targetId": sw[0]["targetId"], "flatten": True},
-            )
-            sid = attached["sessionId"]
+            sid = ""
             try:
+                attached = cdp.send(
+                    "Target.attachToTarget",
+                    {"targetId": sw[0]["targetId"], "flatten": True},
+                    timeout=3.0,
+                )
+                sid = attached["sessionId"]
                 res = cdp.send(
                     "Runtime.evaluate",
                     {"expression": expression, "awaitPromise": True, "returnByValue": True},
                     session_id=sid,
+                    timeout=4.0,
                 )
                 return (res.get("result") or {}).get("value")
+            except Exception as exc:
+                last_err = exc
             finally:
-                try:
-                    cdp.send("Target.detachFromTarget", {"sessionId": sid})
-                except Exception:
-                    pass
-        time.sleep(0.2)
-    raise AssertionError(f"Service worker not found for extension {ext_id}")
+                if sid:
+                    try:
+                        cdp.send("Target.detachFromTarget", {"sessionId": sid}, timeout=2.0)
+                    except Exception:
+                        pass
+        time.sleep(0.25)
+    raise AssertionError(f"Service worker eval failed for extension {ext_id}: {last_err}")
 
 
 @pytest.mark.skipif(_find_chrome() is None, reason="Google Chrome / Chromium not installed")
@@ -523,6 +530,124 @@ def test_real_chrome_extension_reload_and_page_f5_dispatch_signal(tmp_path: Path
         assert after_f5["ls"]["source"] == "page_reload"
         assert after_f5["ls"]["pageReloaded"] is True
         assert after_f5["events"] == [after_f5["ls"]]
+    finally:
+        browser_mgr.stop_all()
+        proxy_mgr.shutdown()
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.skipif(_find_chrome() is None, reason="Google Chrome / Chromium not installed")
+def test_real_chrome_aw_snap_observer_and_auto_recovery(tmp_path: Path) -> None:
+    """Verify passive Inspector observer catches renderer SIGKILL (Aw, Snap!) in <2s and auto-recovers + signals."""
+    import http.server
+    import os
+    import signal
+    import subprocess
+    import threading
+    import time
+    from cmp_app.browser.cdp_client import CRASH_RECOVERY_STORAGE_KEY
+
+    chrome_bin = _find_chrome()
+    assert chrome_bin is not None
+
+    loads = {"n": 0}
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            loads["n"] += 1
+            body = (
+                f"<!doctype html><html><head><title>AwSnap-{loads['n']}</title></head>"
+                f"<body><h1>Load {loads['n']}</h1></body></html>"
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    store = ConfigStore(data_dir=tmp_path / "app_data")
+    proxy_mgr = ProxyBridgeManager()
+    browser_mgr = BrowserProcessManager(store, proxy_mgr)
+    profile = ProfileConfig(
+        name="AwSnap Profile",
+        startup_url=f"http://127.0.0.1:{port}/",
+        extra_args="--no-sandbox --disable-gpu",
+    )
+    app_cfg = AppConfig(
+        chrome_binary_path=chrome_bin,
+        extension_load_mode=ExtensionLoadMode.CDP_PIPE,
+        profiles=[profile],
+    )
+
+    try:
+        state = browser_mgr.start_profile(app_cfg, profile, headless=True)
+        assert state.cdp is not None
+
+        # Wait for initial page & ensure passive crash observer is armed
+        for _ in range(30):
+            ok, _ = browser_mgr.check_profile_renderer_health(profile.id)
+            if ok and loads["n"] >= 1:
+                break
+            time.sleep(0.15)
+        assert loads["n"] >= 1
+
+        # Simulate real Aw, Snap! crash by SIGKILLing this Chrome instance's renderer child process(es)
+        import psutil
+
+        rpids = [
+            child.pid
+            for child in psutil.Process(state.pid).children(recursive=True)
+            if "--type=renderer" in " ".join(child.cmdline())
+        ]
+        assert rpids
+        for rpid in rpids:
+            try:
+                os.kill(rpid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+        # Passive Inspector.enable observer must catch targetCrashed almost immediately (<2s)
+        caught = False
+        for _ in range(40):
+            if browser_mgr.has_pending_crash_event(profile.id):
+                caught = True
+                break
+            time.sleep(0.05)
+        assert caught is True, "Expected Inspector.targetCrashed event immediately after renderer SIGKILL"
+
+        # Auto-recover & deliver cmp_crash_recovery signal
+        payload = {"crashed": True, "reason": "renderer_crash:target_crashed", "crashCount": 1}
+        ok, msg = browser_mgr.recover_renderer_crash(profile, payload, wait_ready_timeout=15.0)
+        assert ok is True, f"recover_renderer_crash failed: {msg}"
+        assert loads["n"] >= 2
+
+        # Verify page is healthy again and localStorage has cmp_crash_recovery
+        healthy, reason = browser_mgr.check_profile_renderer_health(profile.id)
+        assert healthy is True, f"Expected healthy after recovery, got {reason}"
+        pages = state.cdp._find_web_page_targets(timeout=5.0)
+        att = state.cdp.send("Target.attachToTarget", {"targetId": pages[0]["targetId"], "flatten": True})
+        sid = att["sessionId"]
+        try:
+            res = state.cdp.send(
+                "Runtime.evaluate",
+                {
+                    "expression": f"JSON.parse(localStorage.getItem({json.dumps(CRASH_RECOVERY_STORAGE_KEY)}) || 'null')",
+                    "returnByValue": True,
+                },
+                session_id=sid,
+            )
+            assert (res.get("result") or {}).get("value") == payload
+        finally:
+            state.cdp.send("Target.detachFromTarget", {"sessionId": sid})
     finally:
         browser_mgr.stop_all()
         proxy_mgr.shutdown()
