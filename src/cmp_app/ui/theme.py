@@ -68,13 +68,20 @@ QPushButton[variant="danger"]:hover {
 }
 
 QPushButton[variant="ghost"] {
-    background-color: transparent;
+    background-color: #162033;
     border: 1px solid #334155;
+    color: #CBD5E1;
     padding: 4px 10px;
 }
 QPushButton[variant="ghost"]:hover {
-    background-color: #1E293B;
+    background-color: #243247;
     border-color: #475569;
+    color: #F8FAFC;
+}
+QPushButton[variant="ghost"]:checked {
+    background-color: #1E3A5F;
+    border-color: #3B82F6;
+    color: #93C5FD;
 }
 
 QPushButton[compact="true"] {

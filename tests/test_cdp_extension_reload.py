@@ -154,13 +154,16 @@ def test_real_chrome_cdp_pipe_load_and_hot_reload_mv3_extension(tmp_path: Path) 
         first_id = state.extension_id
 
         # Save user settings in chrome.storage.local before reloading
-        _eval_in_extension_sw(
+        set_ok = _eval_in_extension_sw(
             state.cdp,
             first_id,
-            "chrome.storage.local.set({savedConfig: 'keep_across_reload'})",
+            "(async () => { await chrome.storage.local.set({savedConfig: 'keep_across_reload'}); return true; })()",
         )
+        assert set_ok is True
         stored_before = _eval_in_extension_sw(
-            state.cdp, first_id, "chrome.storage.local.get('savedConfig')"
+            state.cdp,
+            first_id,
+            "(async () => await chrome.storage.local.get('savedConfig'))()",
         )
         assert stored_before == {"savedConfig": "keep_across_reload"}
 
@@ -199,3 +202,132 @@ def test_real_chrome_cdp_pipe_load_and_hot_reload_mv3_extension(tmp_path: Path) 
     finally:
         browser_mgr.stop_all()
         proxy_mgr.shutdown()
+
+
+@pytest.mark.skipif(_find_chrome() is None, reason="Google Chrome / Chromium not installed")
+def test_real_chrome_crash_recovery_signal_localstorage_and_extension(tmp_path: Path) -> None:
+    """Verify real Chrome writes cmp_crash_recovery to page localStorage, dispatches event, and sets chrome.storage.local."""
+    import http.server
+    import threading
+    from cmp_app.browser.cdp_client import CRASH_RECOVERY_EVENT_NAME, CRASH_RECOVERY_STORAGE_KEY
+
+    chrome_bin = _find_chrome()
+    assert chrome_bin is not None
+
+    # Local HTTP page that listens for the crash-recovery CustomEvent
+    html_body = (
+        "<!doctype html><html><head><title>Crash Signal Test</title></head><body>"
+        "<script>"
+        "window.__cmpEvents = [];"
+        f"window.addEventListener({json.dumps(CRASH_RECOVERY_EVENT_NAME)}, (e) => {{"
+        "  window.__cmpEvents.push(e.detail);"
+        "});"
+        "</script><h1>OK</h1></body></html>"
+    ).encode("utf-8")
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(html_body)))
+            self.end_headers()
+            self.wfile.write(html_body)
+
+        def log_message(self, format, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    srv_thread.start()
+
+    ext_dir = tmp_path / "shared_ext"
+    ext_dir.mkdir()
+    (ext_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "manifest_version": 3,
+                "name": "CMP Crash Signal Ext",
+                "version": "1.0.0",
+                "permissions": ["storage"],
+                "background": {"service_worker": "bg.js"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (ext_dir / "bg.js").write_text("self.__READY = true;\n", encoding="utf-8")
+
+    store = ConfigStore(data_dir=tmp_path / "app_data")
+    proxy_mgr = ProxyBridgeManager()
+    browser_mgr = BrowserProcessManager(store, proxy_mgr)
+    profile = ProfileConfig(
+        name="Crash Signal Profile",
+        startup_url=f"http://127.0.0.1:{port}/",
+        extra_args="--no-sandbox --disable-gpu",
+    )
+    app_cfg = AppConfig(
+        chrome_binary_path=chrome_bin,
+        extension_load_mode=ExtensionLoadMode.CDP_PIPE,
+        extension=ExtensionConfig(shared_dir=str(ext_dir)),
+        profiles=[profile],
+    )
+
+    try:
+        state = browser_mgr.start_profile(app_cfg, profile, headless=True)
+        assert state.status == ProfileStatus.RUNNING
+        assert state.cdp is not None
+
+        healthy, reason = browser_mgr.check_profile_renderer_health(profile.id)
+        assert healthy is True, f"Expected healthy renderer, got {reason}"
+
+        payload = {
+            "crashed": True,
+            "reason": "process_crash",
+            "exitCode": -9,
+            "profileId": profile.id,
+            "profileName": profile.name,
+            "crashCount": 2,
+            "timestamp": 1735689600000,
+            "isoTime": "2027-01-01T00:00:00+00:00",
+        }
+        ok, msg = browser_mgr.notify_crash_recovery(profile.id, payload, wait_ready_timeout=15.0)
+        assert ok is True, f"notify_crash_recovery failed: {msg}"
+
+        # Read back both localStorage and window.__cmpEvents directly from the live Chrome page
+        pages = state.cdp._find_web_page_targets(timeout=5.0)
+        assert pages
+        attached = state.cdp.send(
+            "Target.attachToTarget",
+            {"targetId": pages[0]["targetId"], "flatten": True},
+        )
+        sid = attached["sessionId"]
+        try:
+            check = state.cdp.send(
+                "Runtime.evaluate",
+                {
+                    "expression": (
+                        f"({{ ls: JSON.parse(localStorage.getItem({json.dumps(CRASH_RECOVERY_STORAGE_KEY)}) || 'null'), "
+                        "events: window.__cmpEvents })"
+                    ),
+                    "returnByValue": True,
+                },
+                session_id=sid,
+            )
+            val = (check.get("result") or {}).get("value")
+            assert val["ls"] == payload
+            assert val["events"] == [payload]
+        finally:
+            state.cdp.send("Target.detachFromTarget", {"sessionId": sid})
+
+        # Also verify chrome.storage.local inside the extension's MV3 service worker received it
+        ext_stored = _eval_in_extension_sw(
+            state.cdp,
+            state.extension_id,
+            f"chrome.storage.local.get({json.dumps(CRASH_RECOVERY_STORAGE_KEY)})",
+        )
+        assert ext_stored == {CRASH_RECOVERY_STORAGE_KEY: payload}
+    finally:
+        browser_mgr.stop_all()
+        proxy_mgr.shutdown()
+        server.shutdown()
+        server.server_close()

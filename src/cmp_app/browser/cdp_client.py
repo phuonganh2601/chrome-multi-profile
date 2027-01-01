@@ -11,6 +11,10 @@ from typing import Any, BinaryIO
 import websocket
 
 
+CRASH_RECOVERY_STORAGE_KEY = "cmp_crash_recovery"
+CRASH_RECOVERY_EVENT_NAME = "cmp:crash-recovery"
+
+
 class CdpError(RuntimeError):
     """Raised when a CDP command fails or times out."""
 
@@ -22,6 +26,7 @@ class CdpClient:
         self._lock = threading.Lock()
         self._next_id = 1
         self._pending: dict[int, tuple[threading.Event, dict[str, Any]]] = {}
+        self._crashed_targets: set[str] = set()
         self._closed = False
         self._reader_thread: threading.Thread | None = None
 
@@ -130,6 +135,12 @@ class CdpClient:
             return
         msg_id = msg.get("id")
         if msg_id is None:
+            method = str(msg.get("method") or "")
+            if method in ("Inspector.targetCrashed", "Target.targetCrashed"):
+                params = msg.get("params") or {}
+                tid = str(params.get("targetId") or msg.get("sessionId") or "unknown")
+                with self._lock:
+                    self._crashed_targets.add(tid)
             return
         with self._lock:
             entry = self._pending.pop(int(msg_id), None)
@@ -356,6 +367,307 @@ class CdpClient:
                 except Exception:
                     pass
         return None
+
+    def _find_web_page_targets(self, timeout: float = 3.0) -> list[dict[str, Any]]:
+        """List non-internal page targets (web apps/pages, including chrome-error://)."""
+        targets = self.send("Target.getTargets", timeout=timeout).get("targetInfos") or []
+        pages: list[dict[str, Any]] = []
+        for info in targets:
+            if info.get("type") != "page":
+                continue
+            url = str(info.get("url") or "")
+            if url.startswith(("chrome://", "chrome-extension://", "devtools://")):
+                continue
+            pages.append(info)
+        return pages
+
+    def is_page_responsive(self, timeout: float = 4.0) -> tuple[bool, str]:
+        """Probe whether the active Chrome web renderer is alive and responsive."""
+        if self._closed:
+            return False, "cdp_closed"
+        with self._lock:
+            if self._crashed_targets:
+                self._crashed_targets.clear()
+                return False, "target_crashed"
+
+        try:
+            pages = self._find_web_page_targets(timeout=timeout)
+        except Exception as exc:
+            return False, f"cdp_error: {exc}"
+
+        if not pages:
+            return False, "no_page_target"
+
+        target = pages[0]
+        url = str(target.get("url") or "")
+        if url.startswith("chrome-error://"):
+            return False, "chrome_error_page"
+
+        target_id = str(target.get("targetId") or "")
+        if not target_id:
+            return False, "missing_target_id"
+
+        sid = ""
+        try:
+            attached = self.send(
+                "Target.attachToTarget",
+                {"targetId": target_id, "flatten": True},
+                timeout=timeout,
+            )
+            sid = str(attached.get("sessionId") or "")
+            if not sid:
+                return False, "attach_failed"
+            res = self.send(
+                "Runtime.evaluate",
+                {"expression": "1", "returnByValue": True},
+                session_id=sid,
+                timeout=timeout,
+            )
+            val = (res.get("result") or {}).get("value")
+            if val == 1:
+                return True, ""
+            return False, "eval_unexpected"
+        except Exception as exc:
+            return False, f"renderer_unresponsive: {exc}"
+        finally:
+            if sid:
+                try:
+                    self.send("Target.detachFromTarget", {"sessionId": sid}, timeout=2.0)
+                except Exception:
+                    pass
+
+    def recover_web_page(self, startup_url: str) -> bool:
+        """Reload a crashed/dead web page target, or reopen startup_url if no page target exists."""
+        target_url = (startup_url or "").strip() or "https://www.google.com"
+        with self._lock:
+            self._crashed_targets.clear()
+
+        try:
+            pages = self._find_web_page_targets(timeout=5.0)
+        except Exception:
+            pages = []
+
+        if not pages:
+            try:
+                self.send("Target.createTarget", {"url": target_url}, timeout=8.0)
+                return True
+            except Exception:
+                return False
+
+        recovered = False
+        for info in pages:
+            target_id = str(info.get("targetId") or "")
+            url = str(info.get("url") or "")
+            if not target_id:
+                continue
+            sid = ""
+            try:
+                attached = self.send(
+                    "Target.attachToTarget",
+                    {"targetId": target_id, "flatten": True},
+                    timeout=5.0,
+                )
+                sid = str(attached.get("sessionId") or "")
+                if not sid:
+                    continue
+                if not url or url.startswith(("about:", "chrome-error://")):
+                    self.send("Page.navigate", {"url": target_url}, session_id=sid, timeout=8.0)
+                else:
+                    self.send("Page.reload", {"ignoreCache": True}, session_id=sid, timeout=8.0)
+                recovered = True
+            except Exception:
+                pass
+            finally:
+                if sid:
+                    try:
+                        self.send("Target.detachFromTarget", {"sessionId": sid}, timeout=2.0)
+                    except Exception:
+                        pass
+        return recovered
+
+    def dispatch_crash_recovery_signal(
+        self,
+        payload: dict[str, Any],
+        *,
+        extension_id: str = "",
+        wait_ready_timeout: float = 15.0,
+    ) -> tuple[bool, str]:
+        """Wait for the recovered web page to load, then signal the extension via localStorage + CustomEvent.
+
+        Also best-effort writes the same payload to chrome.storage.local in the extension's
+        service worker (if present and permitted) so both content scripts and background workers
+        can react immediately after a browser/renderer crash recovery.
+        """
+        deadline = time.monotonic() + max(2.0, wait_ready_timeout)
+        payload_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        storage_key_json = json.dumps(CRASH_RECOVERY_STORAGE_KEY)
+        event_name_json = json.dumps(CRASH_RECOVERY_EVENT_NAME)
+
+        page_ok = False
+        page_url = ""
+        last_err = "Trang web chưa sẵn sàng để ghi localStorage."
+
+        while time.monotonic() < deadline and not self._closed:
+            try:
+                pages = self._find_web_page_targets(timeout=3.0)
+            except Exception as exc:
+                last_err = str(exc)
+                time.sleep(0.35)
+                continue
+
+            # Prefer real http(s) origins where localStorage is writable
+            http_pages = [
+                p for p in pages if str(p.get("url") or "").startswith(("http://", "https://"))
+            ]
+            candidates = http_pages or [
+                p
+                for p in pages
+                if not str(p.get("url") or "").startswith(("about:", "chrome-error://"))
+            ]
+            if not candidates:
+                time.sleep(0.35)
+                continue
+
+            target_id = str(candidates[0].get("targetId") or "")
+            sid = ""
+            try:
+                attached = self.send(
+                    "Target.attachToTarget",
+                    {"targetId": target_id, "flatten": True},
+                    timeout=4.0,
+                )
+                sid = str(attached.get("sessionId") or "")
+                if not sid:
+                    time.sleep(0.35)
+                    continue
+
+                ready_res = self.send(
+                    "Runtime.evaluate",
+                    {
+                        "expression": (
+                            "({ state: document.readyState, href: String(location.href || '') })"
+                        ),
+                        "returnByValue": True,
+                    },
+                    session_id=sid,
+                    timeout=4.0,
+                )
+                ready_val = (ready_res.get("result") or {}).get("value") or {}
+                doc_state = str(ready_val.get("state") or "")
+                href = str(ready_val.get("href") or "")
+                if doc_state != "complete" or not href.startswith(("http://", "https://")):
+                    last_err = f"Đang tải trang ({doc_state or 'loading'}): {href or 'about:blank'}"
+                    time.sleep(0.35)
+                    continue
+
+                inject_js = (
+                    "(() => {"
+                    f"  const key = {storage_key_json};"
+                    f"  const eventName = {event_name_json};"
+                    f"  const payload = {payload_json};"
+                    "  try {"
+                    "    window.localStorage.setItem(key, JSON.stringify(payload));"
+                    "  } catch (e) {"
+                    "    return { ok: false, error: 'localStorage: ' + String(e), url: location.href };"
+                    "  }"
+                    "  try {"
+                    "    window.dispatchEvent(new CustomEvent(eventName, { detail: payload }));"
+                    "  } catch (_) {}"
+                    "  return { ok: true, url: location.href };"
+                    "})()"
+                )
+                eval_res = self.send(
+                    "Runtime.evaluate",
+                    {"expression": inject_js, "returnByValue": True},
+                    session_id=sid,
+                    timeout=5.0,
+                )
+                val = (eval_res.get("result") or {}).get("value") or {}
+                if isinstance(val, dict) and val.get("ok"):
+                    page_ok = True
+                    page_url = str(val.get("url") or href)
+                    break
+                last_err = str((val or {}).get("error") or "Không ghi được localStorage.")
+            except Exception as exc:
+                last_err = str(exc)
+            finally:
+                if sid:
+                    try:
+                        self.send("Target.detachFromTarget", {"sessionId": sid}, timeout=2.0)
+                    except Exception:
+                        pass
+            time.sleep(0.35)
+
+        sw_ok = False
+        if extension_id and not self._closed:
+            sw_ok = self._write_crash_signal_to_extension_storage(extension_id, payload_json)
+
+        if page_ok:
+            sw_note = " + chrome.storage.local" if sw_ok else ""
+            return (
+                True,
+                f"Đã gửi tín hiệu khôi phục sau crash vào localStorage['{CRASH_RECOVERY_STORAGE_KEY}'] "
+                f"+ event '{CRASH_RECOVERY_EVENT_NAME}'{sw_note} ({page_url}).",
+            )
+        if sw_ok:
+            return (
+                True,
+                f"Đã gửi tín hiệu khôi phục sau crash vào chrome.storage.local['{CRASH_RECOVERY_STORAGE_KEY}'] "
+                f"(localStorage trang web chưa ghi được: {last_err}).",
+            )
+        return False, f"Không thể gửi tín hiệu sau crash cho Extension: {last_err}"
+
+    def _write_crash_signal_to_extension_storage(
+        self, extension_id: str, payload_json: str
+    ) -> bool:
+        """Best-effort write into extension's chrome.storage.local via its MV3 service worker."""
+        try:
+            targets = self.send("Target.getTargets", timeout=3.0).get("targetInfos") or []
+        except Exception:
+            return False
+        sw_targets = [
+            t
+            for t in targets
+            if t.get("type") == "service_worker" and extension_id in str(t.get("url") or "")
+        ]
+        if not sw_targets:
+            return False
+
+        sid = ""
+        try:
+            attached = self.send(
+                "Target.attachToTarget",
+                {"targetId": sw_targets[0]["targetId"], "flatten": True},
+                timeout=4.0,
+            )
+            sid = str(attached.get("sessionId") or "")
+            if not sid:
+                return False
+            storage_key_json = json.dumps(CRASH_RECOVERY_STORAGE_KEY)
+            js = (
+                "(async () => {"
+                "  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {"
+                f"    await chrome.storage.local.set({{ [{storage_key_json}]: {payload_json} }});"
+                "    return true;"
+                "  }"
+                "  return false;"
+                "})()"
+            )
+            res = self.send(
+                "Runtime.evaluate",
+                {"expression": js, "awaitPromise": True, "returnByValue": True},
+                session_id=sid,
+                timeout=5.0,
+            )
+            return bool((res.get("result") or {}).get("value"))
+        except Exception:
+            return False
+        finally:
+            if sid:
+                try:
+                    self.send("Target.detachFromTarget", {"sessionId": sid}, timeout=2.0)
+                except Exception:
+                    pass
 
     def close_browser(self) -> None:
         try:

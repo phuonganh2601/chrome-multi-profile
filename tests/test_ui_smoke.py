@@ -266,11 +266,13 @@ def test_profile_and_settings_dialogs_save_real_enums_to_disk(qapp, tmp_path: Pa
         sdlg.load_mode_combo.setCurrentIndex(1)
         sdlg.portrait_width_spin.setValue(760)
         sdlg.throttle_hidden_chk.setChecked(False)
+        sdlg.auto_reload_crash_chk.setChecked(False)
         sdlg._on_save()
         saved_cfg = sdlg.get_config()
         assert type(saved_cfg.extension_load_mode) is ExtensionLoadMode
         assert saved_cfg.portrait_width == 760
         assert saved_cfg.throttle_hidden_tabs is False
+        assert saved_cfg.auto_reload_on_crash is False
         store.save(saved_cfg)
         sdlg.close()
     finally:
@@ -284,3 +286,77 @@ def test_profile_and_settings_dialogs_save_real_enums_to_disk(qapp, tmp_path: Pa
     assert reloaded.extension.github_token == "github_pat_example_123"
     assert reloaded.portrait_width == 760
     assert reloaded.throttle_hidden_tabs is False
+    assert reloaded.auto_reload_on_crash is False
+
+
+def test_crash_recovery_watchdog_and_backoff(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cmp_app.browser.process_manager import ExitedProfileInfo
+
+    store = ConfigStore(data_dir=tmp_path)
+    win = MainWindow(config_store=store)
+    try:
+        prof = win._config.profiles[0]
+        assert win._config.auto_reload_on_crash is True
+
+        # 1. Backoff increases linearly up to 10s and caps at 5 crashes within 120s window
+        t0 = 1000.0
+        for expected_idx in range(1, 6):
+            allowed, backoff_ms, total = win._record_crash_and_get_backoff(
+                prof.id, now=t0 + expected_idx
+            )
+            assert allowed is True
+            assert backoff_ms == min(10000, 2000 * expected_idx)
+            assert total == expected_idx
+        allowed6, _, total6 = win._record_crash_and_get_backoff(prof.id, now=t0 + 10.0)
+        assert allowed6 is False
+        assert total6 == 5
+        # After 120s window expires, auto-recovery is allowed again
+        allowed_later, backoff_later, total_later = win._record_crash_and_get_backoff(
+            prof.id, now=t0 + 200.0
+        )
+        assert allowed_later is True
+        assert backoff_later == 2000
+        assert total_later == 6
+
+        # Reset history for clean tick simulation
+        win._crash_history.clear()
+        win._total_crash_counts.clear()
+
+        # 2. Unexpected process exit schedules auto-restart and keeps tab open
+        scheduled: list[tuple[str, dict]] = []
+        monkeypatch.setattr(
+            win,
+            "_restart_crashed_profile",
+            lambda p, payload: scheduled.append((p.id, payload)),
+        )
+        from PySide6.QtCore import QTimer
+
+        monkeypatch.setattr(QTimer, "singleShot", lambda _ms, fn: fn())
+
+        win._register_browser_tab(prof)
+        monkeypatch.setattr(
+            win._browser_manager,
+            "poll_exited_profiles_detailed",
+            lambda: [ExitedProfileInfo(profile_id=prof.id, exit_code=-9)],
+        )
+        win._on_tick()
+        assert prof.id in win._tabs_by_profile
+        assert len(scheduled) == 1
+        assert scheduled[0][0] == prof.id
+        assert scheduled[0][1]["crashed"] is True
+        assert scheduled[0][1]["reason"] == "process_crash"
+        assert scheduled[0][1]["exitCode"] == -9
+        assert scheduled[0][1]["profileId"] == prof.id
+        assert scheduled[0][1]["crashCount"] == 1
+
+        # 3. Intentional stop_profile must NOT trigger crash recovery
+        scheduled.clear()
+        win._recovering_profiles.clear()
+        win._stopping_profiles.add(prof.id)
+        win._on_tick()
+        assert scheduled == []
+        assert prof.id not in win._tabs_by_profile
+    finally:
+        win.close()

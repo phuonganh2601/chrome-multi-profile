@@ -182,6 +182,7 @@ class AppConfig:
     embed_browsers: bool = True
     portrait_width: int = 700
     throttle_hidden_tabs: bool = True
+    auto_reload_on_crash: bool = True
     extension: ExtensionConfig = field(default_factory=ExtensionConfig)
     profiles: list[ProfileConfig] = field(default_factory=list)
 
@@ -196,6 +197,7 @@ class AppConfig:
         except (TypeError, ValueError):
             self.portrait_width = 700
         self.throttle_hidden_tabs = bool(self.throttle_hidden_tabs)
+        self.auto_reload_on_crash = bool(self.auto_reload_on_crash)
 
     def to_dict(self) -> dict[str, Any]:
         mode = (
@@ -209,6 +211,7 @@ class AppConfig:
             "embed_browsers": bool(self.embed_browsers),
             "portrait_width": int(self.portrait_width),
             "throttle_hidden_tabs": bool(self.throttle_hidden_tabs),
+            "auto_reload_on_crash": bool(self.auto_reload_on_crash),
             "extension": self.extension.to_dict(),
             "profiles": [p.to_dict() for p in self.profiles],
         }
@@ -229,6 +232,7 @@ class AppConfig:
             embed_browsers=bool(data.get("embed_browsers", True)),
             portrait_width=int(data.get("portrait_width", 700)),
             throttle_hidden_tabs=bool(data.get("throttle_hidden_tabs", True)),
+            auto_reload_on_crash=bool(data.get("auto_reload_on_crash", True)),
             extension=ExtensionConfig.from_dict(data.get("extension")),
             profiles=profiles,
         )

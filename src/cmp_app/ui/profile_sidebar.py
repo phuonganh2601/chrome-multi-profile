@@ -68,14 +68,14 @@ class ProfileCardWidget(QFrame):
         btn.setProperty("iconOnly", "true")
         if variant:
             btn.setProperty("variant", variant)
-        btn.setFixedSize(32, 32)
+        btn.setFixedSize(34, 34)
         btn.setToolTip(tooltip)
         return btn
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(6)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(7)
 
         top = QHBoxLayout()
         top.setSpacing(6)
@@ -102,7 +102,7 @@ class ProfileCardWidget(QFrame):
         layout.addWidget(proxy_lbl)
 
         btns = QHBoxLayout()
-        btns.setSpacing(5)
+        btns.setSpacing(6)
 
         is_running = self.status == ProfileStatus.RUNNING
         is_starting = self.status == ProfileStatus.STARTING
@@ -110,7 +110,7 @@ class ProfileCardWidget(QFrame):
         open_btn = QPushButton("Xem Tab" if is_running else "Mở")
         open_btn.setIcon(get_icon("tab" if is_running else "play", size=14))
         open_btn.setIconSize(QSize(14, 14))
-        open_btn.setFixedHeight(32)
+        open_btn.setFixedHeight(34)
         open_btn.setProperty("variant", "success" if is_running else "primary")
         open_btn.setEnabled(not is_starting)
         open_btn.clicked.connect(lambda: self.start_or_focus_clicked.emit(self.profile.id))

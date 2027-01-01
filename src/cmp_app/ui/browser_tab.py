@@ -186,6 +186,25 @@ class EmbeddedBrowserTab(QWidget):
         w, h = self._canvas.physical_size()
         self._embedder.resize(self._browser_win_id, w, h, top_crop=self._top_crop_px or None)
 
+    def show_crash_recovering(self, title: str, subtitle: str = "") -> None:
+        """Detach stale crashed window handle and show a clear in-tab recovery status."""
+        self._poll_timer.stop()
+        if self._is_embedded and self._browser_win_id:
+            try:
+                self._embedder.detach(self._browser_win_id)
+            except Exception:
+                pass
+        self._is_embedded = False
+        self._browser_win_id = 0
+        self._chrome_pid = 0
+        self._stack.setCurrentIndex(0)
+        self.reattach_big_btn.setVisible(False)
+        self.status_title.setText(title)
+        self.status_subtitle.setText(
+            subtitle
+            or "Hệ thống sẽ tự khởi động lại Chrome, tải lại trang và gửi tín hiệu cho Extension."
+        )
+
     def attach_process(self, pid: int, wm_class: str = "") -> None:
         self._chrome_pid = pid
         self._wm_class = wm_class

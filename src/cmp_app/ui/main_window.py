@@ -5,8 +5,10 @@ from __future__ import annotations
 import copy
 import os
 import sys
+import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
+from typing import Any
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
@@ -46,6 +48,7 @@ from PySide6.QtWidgets import (
 from cmp_app.browser.embedder import create_window_embedder
 from cmp_app.browser.process_manager import (
     BrowserProcessManager,
+    ExitedProfileInfo,
     ProfileRuntimeState,
 )
 from cmp_app.constants import APP_TITLE, MAX_PROFILES, PROFILE_COLORS
@@ -72,6 +75,10 @@ _RESIZE_MARGIN = 6
 PORTRAIT_DEFAULT_WIDTH = 700
 LANDSCAPE_VISIBLE_PANES = 3
 _PANE_DIVIDER_PX = 2
+_CRASH_WINDOW_SECONDS = 120.0
+_MAX_CRASHES_IN_WINDOW = 5
+_RENDERER_HEALTH_CHECK_TICKS = 6
+_RENDERER_FAIL_THRESHOLD = 2
 
 
 class _UpdateDownloadWorker(QThread):
@@ -280,6 +287,13 @@ class MainWindow(QMainWindow):
         self._manual_resize_start_geom: QRect | None = None
         self._available_update: UpdateInfo | None = None
         self._update_dl_worker: _UpdateDownloadWorker | None = None
+        self._stopping_profiles: set[str] = set()
+        self._recovering_profiles: set[str] = set()
+        self._health_check_inflight: set[str] = set()
+        self._renderer_fail_counts: dict[str, int] = {}
+        self._crash_history: dict[str, list[float]] = {}
+        self._total_crash_counts: dict[str, int] = {}
+        self._app_closing: bool = False
 
         self._build_ui()
         self._setup_shortcuts()
@@ -1211,23 +1225,265 @@ class MainWindow(QMainWindow):
             for line in batch:
                 self.log_view.appendPlainText(line)
 
-        exited = self._browser_manager.poll_exited_profiles()
-        for profile_id in exited:
+        exited = self._browser_manager.poll_exited_profiles_detailed()
+        for info in exited:
+            profile_id = info.profile_id
             prof = self._find_profile(profile_id)
             name = prof.name if prof else profile_id
-            self.append_log(f"[{name}] Cửa sổ Chrome đã đóng.")
-            self._remove_browser_tab(profile_id)
+            intentional = self._app_closing or (profile_id in self._stopping_profiles)
+            if (
+                not intentional
+                and self._config.auto_reload_on_crash
+                and prof is not None
+                and profile_id in self._tabs_by_profile
+                and profile_id not in self._recovering_profiles
+            ):
+                self._handle_process_crash(prof, info)
+            else:
+                self.append_log(f"[{name}] Cửa sổ Chrome đã đóng.")
+                self._remove_browser_tab(profile_id)
 
         if exited:
             self._refresh_all_ui()
 
+        check_renderers = (
+            self._config.auto_reload_on_crash
+            and not self._app_closing
+            and self._tick_counter % _RENDERER_HEALTH_CHECK_TICKS == 0
+        )
+
         for profile_id, tab in list(self._tabs_by_profile.items()):
             tab.update_proxy_stats(self._proxy_manager.get_stats(profile_id))
+            if profile_id in self._recovering_profiles:
+                continue
             native_title = tab.get_window_title()
             if native_title:
                 self._update_profile_tab_header(profile_id, native_title)
             elif self._tick_counter % 4 == 0 and self._browser_manager.is_running(profile_id):
                 self._poll_cdp_page_title(profile_id)
+
+            if (
+                check_renderers
+                and profile_id not in self._stopping_profiles
+                and profile_id not in self._health_check_inflight
+                and self._browser_manager.is_running(profile_id)
+            ):
+                self._probe_renderer_health(profile_id)
+
+    def _record_crash_and_get_backoff(
+        self, profile_id: str, *, now: float | None = None
+    ) -> tuple[bool, int, int]:
+        """Track recent crashes for loop protection; return (allowed, backoff_ms, total_count)."""
+        ts = time.monotonic() if now is None else now
+        history = [
+            t for t in self._crash_history.get(profile_id, []) if (ts - t) <= _CRASH_WINDOW_SECONDS
+        ]
+        if len(history) >= _MAX_CRASHES_IN_WINDOW:
+            self._crash_history[profile_id] = history
+            return False, 0, self._total_crash_counts.get(profile_id, len(history))
+        history.append(ts)
+        self._crash_history[profile_id] = history
+        total = self._total_crash_counts.get(profile_id, 0) + 1
+        self._total_crash_counts[profile_id] = total
+        backoff_ms = min(10000, 2000 * len(history))
+        return True, backoff_ms, total
+
+    def _build_crash_payload(
+        self,
+        prof: ProfileConfig,
+        *,
+        reason: str,
+        crash_count: int,
+        exit_code: int | None = None,
+    ) -> dict[str, Any]:
+        now_dt = datetime.now(timezone.utc)
+        return {
+            "crashed": True,
+            "reason": reason,
+            "exitCode": exit_code,
+            "profileId": prof.id,
+            "profileName": prof.name,
+            "crashCount": crash_count,
+            "timestamp": int(now_dt.timestamp() * 1000),
+            "isoTime": now_dt.isoformat(),
+        }
+
+    def _handle_process_crash(self, prof: ProfileConfig, info: ExitedProfileInfo) -> None:
+        """Auto-restart a profile whose Chrome process crashed unexpectedly."""
+        allowed, backoff_ms, crash_count = self._record_crash_and_get_backoff(prof.id)
+        exit_txt = f"exit={info.exit_code}" if info.exit_code is not None else "unexpected exit"
+        if not allowed:
+            self.append_log(
+                f"[Cảnh báo] [{prof.name}] Chrome bị crash liên tục (>{_MAX_CRASHES_IN_WINDOW} lần/"
+                f"{int(_CRASH_WINDOW_SECONDS)}s, {exit_txt}) — tạm dừng tự khởi động lại."
+            )
+            self._remove_browser_tab(prof.id)
+            return
+
+        self._recovering_profiles.add(prof.id)
+        self._renderer_fail_counts.pop(prof.id, None)
+        wait_s = max(1, backoff_ms // 1000)
+        self.append_log(
+            f"[Crash] [{prof.name}] Phát hiện Chrome bị crash ({exit_txt}, lần #{crash_count}) — "
+            f"tự khởi động lại sau {wait_s}s và gửi tín hiệu cho Extension..."
+        )
+        tab = self._tabs_by_profile.get(prof.id)
+        if tab is not None:
+            tab.show_crash_recovering(
+                f"Chrome bị crash ({exit_txt}) — đang tự mở lại sau {wait_s}s...",
+                "Sau khi tải lại xong, tín hiệu sẽ được ghi vào localStorage['cmp_crash_recovery'] cho Extension.",
+            )
+
+        payload = self._build_crash_payload(
+            prof,
+            reason="process_crash",
+            crash_count=crash_count,
+            exit_code=info.exit_code,
+        )
+        QTimer.singleShot(
+            backoff_ms,
+            lambda p=prof, pl=payload: self._restart_crashed_profile(p, pl),
+        )
+
+    def _restart_crashed_profile(self, prof: ProfileConfig, payload: dict[str, Any]) -> None:
+        """Execute scheduled Chrome restart after a process crash and deliver extension signal."""
+        if (
+            self._app_closing
+            or prof.id in self._stopping_profiles
+            or prof.id not in self._tabs_by_profile
+        ):
+            self._recovering_profiles.discard(prof.id)
+            return
+
+        latest_prof = self._find_profile(prof.id) or prof
+        tab = self._tabs_by_profile.get(latest_prof.id)
+        if tab is not None:
+            tab.show_crash_recovering(f"Đang khởi động lại Chrome cho {latest_prof.name}...")
+
+        def _on_restarted(state: ProfileRuntimeState) -> None:
+            self._recovering_profiles.discard(latest_prof.id)
+            self._renderer_fail_counts.pop(latest_prof.id, None)
+            tab_ref = self._tabs_by_profile.get(latest_prof.id)
+            if tab_ref is not None:
+                tab_ref.attach_process(state.pid, state.wm_class)
+            self.append_log(
+                f"[Khôi phục] [{latest_prof.name}] Đã tự khởi động lại Chrome (PID {state.pid}). "
+                f"Đang chờ trang tải xong để gửi tín hiệu cho Extension..."
+            )
+            self._poll_cdp_page_title(latest_prof.id)
+            self._send_crash_signal_async(latest_prof, payload)
+            self._refresh_all_ui()
+
+        def _on_restart_err(err: str) -> None:
+            self._recovering_profiles.discard(latest_prof.id)
+            self.append_log(
+                f"[Lỗi] [{latest_prof.name}] Tự khởi động lại sau crash thất bại: {err}"
+            )
+            self._remove_browser_tab(latest_prof.id)
+            self._refresh_all_ui()
+
+        self._run_worker(
+            self._browser_manager.start_profile,
+            on_ok=_on_restarted,
+            on_err=_on_restart_err,
+            app_config=self._config,
+            profile=latest_prof,
+        )
+
+    def _send_crash_signal_async(self, prof: ProfileConfig, payload: dict[str, Any]) -> None:
+        """Deliver crash recovery payload to page localStorage + CustomEvent (+ chrome.storage.local)."""
+
+        def _done(res: tuple[bool, str]) -> None:
+            ok, msg = res
+            prefix = "[OK]" if ok else "[Cảnh báo]"
+            self.append_log(f"{prefix} [{prof.name}] {msg}")
+
+        self._run_worker(
+            self._browser_manager.notify_crash_recovery,
+            on_ok=_done,
+            on_err=lambda err: self.append_log(
+                f"[Cảnh báo] [{prof.name}] Gửi tín hiệu sau crash thất bại: {err}"
+            ),
+            profile_id=prof.id,
+            payload=payload,
+        )
+
+    def _probe_renderer_health(self, profile_id: str) -> None:
+        """Check whether a running Chrome profile's web renderer is still alive (detects Aw, Snap!)."""
+        self._health_check_inflight.add(profile_id)
+
+        def _on_checked(res: tuple[bool, str]) -> None:
+            self._health_check_inflight.discard(profile_id)
+            if (
+                self._app_closing
+                or profile_id in self._stopping_profiles
+                or profile_id in self._recovering_profiles
+                or not self._browser_manager.is_running(profile_id)
+            ):
+                return
+            healthy, reason = res
+            if healthy:
+                self._renderer_fail_counts[profile_id] = 0
+                return
+
+            fails = self._renderer_fail_counts.get(profile_id, 0) + 1
+            self._renderer_fail_counts[profile_id] = fails
+            immediate = reason in ("target_crashed", "chrome_error_page")
+            if immediate or fails >= _RENDERER_FAIL_THRESHOLD:
+                self._renderer_fail_counts[profile_id] = 0
+                prof = self._find_profile(profile_id)
+                if prof is not None:
+                    self._handle_renderer_crash(prof, reason)
+
+        def _on_err(_err: str) -> None:
+            self._health_check_inflight.discard(profile_id)
+
+        self._run_worker(
+            self._browser_manager.check_profile_renderer_health,
+            on_ok=_on_checked,
+            on_err=_on_err,
+            profile_id=profile_id,
+        )
+
+    def _handle_renderer_crash(self, prof: ProfileConfig, reason: str) -> None:
+        """Reload a crashed/frozen tab in-place and deliver the extension crash signal."""
+        allowed, _backoff_ms, crash_count = self._record_crash_and_get_backoff(prof.id)
+        if not allowed:
+            self.append_log(
+                f"[Cảnh báo] [{prof.name}] Renderer bị crash liên tục (>{_MAX_CRASHES_IN_WINDOW} lần/"
+                f"{int(_CRASH_WINDOW_SECONDS)}s) — tạm dừng tự tải lại."
+            )
+            return
+
+        self._recovering_profiles.add(prof.id)
+        self.append_log(
+            f"[Crash] [{prof.name}] Phát hiện tab/renderer bị crash ({reason}, lần #{crash_count}) — "
+            "đang tự tải lại trang và gửi tín hiệu cho Extension..."
+        )
+        payload = self._build_crash_payload(
+            prof,
+            reason=f"renderer_crash:{reason}",
+            crash_count=crash_count,
+            exit_code=None,
+        )
+
+        def _done(res: tuple[bool, str]) -> None:
+            self._recovering_profiles.discard(prof.id)
+            ok, msg = res
+            self.append_log(f"{'[Khôi phục]' if ok else '[Cảnh báo]'} {msg}")
+            self._poll_cdp_page_title(prof.id)
+
+        def _err(err: str) -> None:
+            self._recovering_profiles.discard(prof.id)
+            self.append_log(f"[Cảnh báo] [{prof.name}] Tự tải lại tab sau crash thất bại: {err}")
+
+        self._run_worker(
+            self._browser_manager.recover_renderer_crash,
+            on_ok=_done,
+            on_err=_err,
+            profile=prof,
+            payload=payload,
+        )
 
     def _poll_cdp_page_title(self, profile_id: str) -> None:
         def _ok(title: str) -> None:
@@ -1402,11 +1658,13 @@ class MainWindow(QMainWindow):
                 self._config.embed_browsers = new_cfg.embed_browsers
                 self._config.portrait_width = new_cfg.portrait_width
                 self._config.throttle_hidden_tabs = new_cfg.throttle_hidden_tabs
+                self._config.auto_reload_on_crash = new_cfg.auto_reload_on_crash
                 self._config.extension = new_cfg.extension
                 self._config_store.save(self._config)
                 self.append_log(
                     f"Đã lưu cài đặt (Chiều rộng dọc: {self._config.portrait_width}px, "
-                    f"Tiết kiệm CPU tab ẩn: {'Bật' if self._config.throttle_hidden_tabs else 'Tắt'})."
+                    f"Tiết kiệm CPU tab ẩn: {'Bật' if self._config.throttle_hidden_tabs else 'Tắt'}, "
+                    f"Tự reload khi crash: {'Bật' if self._config.auto_reload_on_crash else 'Tắt'})."
                 )
                 if portrait_width_changed and self._is_portrait:
                     self._apply_portrait_geometry()
@@ -1493,23 +1751,43 @@ class MainWindow(QMainWindow):
     def stop_profile(self, profile_id: str) -> None:
         prof = self._find_profile(profile_id)
         name = prof.name if prof else profile_id
+        self._stopping_profiles.add(profile_id)
+        self._recovering_profiles.discard(profile_id)
+        self._renderer_fail_counts.pop(profile_id, None)
         self._remove_browser_tab(profile_id)
 
         def _done(_res=None) -> None:
+            self._stopping_profiles.discard(profile_id)
             self.append_log(f"[{name}] Đã dừng profile và giải phóng proxy bridge.")
             self._refresh_all_ui()
 
-        self._run_worker(self._browser_manager.stop_profile, on_ok=_done, profile_id=profile_id)
+        def _err(err: str) -> None:
+            self._stopping_profiles.discard(profile_id)
+            self.append_log(f"[Lỗi] [{name}] Dừng profile lỗi: {err}")
+
+        self._run_worker(
+            self._browser_manager.stop_profile, on_ok=_done, on_err=_err, profile_id=profile_id
+        )
 
     def stop_all_profiles(self) -> None:
+        all_ids = set(self._tabs_by_profile.keys()) | set(self._browser_manager.list_running_ids())
+        self._stopping_profiles.update(all_ids)
+        self._recovering_profiles.difference_update(all_ids)
+        for pid in all_ids:
+            self._renderer_fail_counts.pop(pid, None)
         for pid in list(self._tabs_by_profile.keys()):
             self._remove_browser_tab(pid)
 
         def _done(_res=None) -> None:
+            self._stopping_profiles.difference_update(all_ids)
             self.append_log("Đã dừng tất cả các profile Chrome đang chạy.")
             self._refresh_all_ui()
 
-        self._run_worker(self._browser_manager.stop_all, on_ok=_done)
+        def _err(err: str) -> None:
+            self._stopping_profiles.difference_update(all_ids)
+            self.append_log(f"[Lỗi] Dừng tất cả profile lỗi: {err}")
+
+        self._run_worker(self._browser_manager.stop_all, on_ok=_done, on_err=_err)
 
     def _remove_browser_tab(self, profile_id: str) -> None:
         self._tab_page_titles.pop(profile_id, None)
@@ -1853,6 +2131,7 @@ class MainWindow(QMainWindow):
             progress.close()
             self.dashboard_tab.set_update_busy(False)
             try:
+                self._app_closing = True
                 self._tick_timer.stop()
                 for pid in list(self._tabs_by_profile.keys()):
                     self._remove_browser_tab(pid)
@@ -1864,6 +2143,7 @@ class MainWindow(QMainWindow):
                     app.quit()
                 QTimer.singleShot(150, lambda: os._exit(0))
             except Exception as exc:
+                self._app_closing = False
                 self._tick_timer.start()
                 self.append_log(f"[Lỗi] Không thể khởi chạy trình cập nhật: {exc}")
                 QMessageBox.critical(
@@ -1885,6 +2165,7 @@ class MainWindow(QMainWindow):
     # --- Shutdown ---
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        self._app_closing = True
         self._tick_timer.stop()
         for pid in list(self._tabs_by_profile.keys()):
             self._remove_browser_tab(pid)

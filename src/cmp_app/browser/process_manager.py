@@ -48,6 +48,12 @@ class ProfileRuntimeState:
     cdp: CdpClient | None = None
 
 
+@dataclass
+class ExitedProfileInfo:
+    profile_id: str
+    exit_code: int | None = None
+
+
 def _find_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
@@ -176,22 +182,29 @@ class BrowserProcessManager:
         with self._lock:
             return [pid for pid in list(self._states) if self.is_running(pid)]
 
-    def poll_exited_profiles(self) -> list[str]:
-        """Detect profiles whose Chrome windows were closed externally and clean up resources."""
-        exited: list[str] = []
+    def poll_exited_profiles_detailed(self) -> list[ExitedProfileInfo]:
+        """Detect profiles whose Chrome process exited unexpectedly, returning exit codes."""
+        exited: list[ExitedProfileInfo] = []
         with self._lock:
             for profile_id, state in list(self._states.items()):
                 if state.status != ProfileStatus.RUNNING:
                     continue
+                rc: int | None = None
                 dead = False
-                if state.pipe_proc is not None and state.pipe_proc.poll() is not None:
-                    dead = True
-                elif state.ws_popen is not None and state.ws_popen.poll() is not None:
-                    dead = True
+                if state.pipe_proc is not None:
+                    rc = state.pipe_proc.poll()
+                    dead = rc is not None
+                elif state.ws_popen is not None:
+                    rc = state.ws_popen.poll()
+                    dead = rc is not None
                 if dead:
                     self._cleanup_state_locked(state)
-                    exited.append(profile_id)
+                    exited.append(ExitedProfileInfo(profile_id=profile_id, exit_code=rc))
         return exited
+
+    def poll_exited_profiles(self) -> list[str]:
+        """Detect profiles whose Chrome windows were closed externally and clean up resources."""
+        return [info.profile_id for info in self.poll_exited_profiles_detailed()]
 
     def _resolve_chrome_binary(self, app_config: AppConfig) -> str:
         if app_config.chrome_binary_path and Path(app_config.chrome_binary_path).is_file():
@@ -438,6 +451,63 @@ class BrowserProcessManager:
                 return None
             cdp = state.cdp
         return cdp.measure_chrome_top_inset_px()
+
+    def check_profile_renderer_health(self, profile_id: str) -> tuple[bool, str]:
+        """Probe whether a running profile's active web renderer is still responsive."""
+        with self._lock:
+            state = self._states.get(profile_id)
+            if not self.is_running(profile_id) or state is None or state.cdp is None:
+                return True, ""
+            cdp = state.cdp
+        return cdp.is_page_responsive(timeout=4.0)
+
+    def notify_crash_recovery(
+        self,
+        profile_id: str,
+        payload: dict[str, Any],
+        *,
+        wait_ready_timeout: float = 15.0,
+    ) -> tuple[bool, str]:
+        """Deliver crash-recovery signal to the web page localStorage (+ CustomEvent & extension storage)."""
+        with self._lock:
+            state = self._states.get(profile_id)
+            if not self.is_running(profile_id) or state is None or state.cdp is None:
+                return False, "Profile chưa chạy để gửi tín hiệu khôi phục."
+            cdp = state.cdp
+            ext_id = state.extension_id
+        return cdp.dispatch_crash_recovery_signal(
+            payload,
+            extension_id=ext_id,
+            wait_ready_timeout=wait_ready_timeout,
+        )
+
+    def recover_renderer_crash(
+        self,
+        profile: ProfileConfig,
+        payload: dict[str, Any],
+        *,
+        wait_ready_timeout: float = 15.0,
+    ) -> tuple[bool, str]:
+        """Reload/reopen a crashed renderer tab in-place and notify the extension once ready."""
+        with self._lock:
+            state = self._states.get(profile.id)
+            if not self.is_running(profile.id) or state is None or state.cdp is None:
+                return False, f"[{profile.name}] Chrome đã dừng trong lúc khôi phục tab."
+            cdp = state.cdp
+            ext_id = state.extension_id
+
+        reloaded = cdp.recover_web_page(profile.startup_url)
+        if not reloaded:
+            return False, f"[{profile.name}] Không thể tải lại tab bị crash."
+
+        # Brief pause so Chrome starts navigating/reloading before polling document.readyState
+        time.sleep(0.6)
+        ok, sig_msg = cdp.dispatch_crash_recovery_signal(
+            payload,
+            extension_id=ext_id,
+            wait_ready_timeout=wait_ready_timeout,
+        )
+        return True, f"[{profile.name}] Đã tự tải lại tab bị crash. {sig_msg}" if ok else f"[{profile.name}] Đã tự tải lại tab bị crash ({sig_msg})."
 
     def reload_extension(self, app_config: AppConfig, profile: ProfileConfig) -> tuple[bool, str]:
         """Reload shared extension on a single running profile without closing Chrome."""

@@ -262,6 +262,16 @@ class SettingsDialog(QDialog):
         )
         mode_form.addRow(self.throttle_hidden_chk)
 
+        self.auto_reload_crash_chk = QCheckBox(
+            "Tự động mở / tải lại khi Chrome bị crash và báo tín hiệu cho Extension"
+        )
+        self.auto_reload_crash_chk.setToolTip(
+            "Khi bật: tự động phát hiện cả lỗi tắt tiến trình Chrome lẫn crash tab/renderer ('Aw, Snap!'),\n"
+            "tự tải lại trang và ghi tín hiệu vào localStorage['cmp_crash_recovery'] + sự kiện 'cmp:crash-recovery'\n"
+            "(và chrome.storage.local nếu extension có quyền storage) để extension tự xử lý tiếp."
+        )
+        mode_form.addRow(self.auto_reload_crash_chk)
+
         self.portrait_width_spin = QSpinBox()
         self.portrait_width_spin.setRange(380, 1600)
         self.portrait_width_spin.setSingleStep(20)
@@ -338,6 +348,7 @@ class SettingsDialog(QDialog):
             self.load_mode_combo.setCurrentIndex(idx)
         self.embed_chk.setChecked(self._config.embed_browsers)
         self.throttle_hidden_chk.setChecked(self._config.throttle_hidden_tabs)
+        self.auto_reload_crash_chk.setChecked(self._config.auto_reload_on_crash)
         self.portrait_width_spin.setValue(self._config.portrait_width)
         self._refresh_ext_preview()
 
@@ -522,6 +533,7 @@ class SettingsDialog(QDialog):
         )
         self._config.embed_browsers = self.embed_chk.isChecked()
         self._config.throttle_hidden_tabs = self.throttle_hidden_chk.isChecked()
+        self._config.auto_reload_on_crash = self.auto_reload_crash_chk.isChecked()
         self._config.portrait_width = int(self.portrait_width_spin.value())
         self._config.extension = self._current_ext_config()
         self.accept()
