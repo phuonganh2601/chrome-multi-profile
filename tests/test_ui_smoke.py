@@ -267,12 +267,15 @@ def test_profile_and_settings_dialogs_save_real_enums_to_disk(qapp, tmp_path: Pa
         sdlg.portrait_width_spin.setValue(760)
         sdlg.throttle_hidden_chk.setChecked(False)
         sdlg.auto_reload_crash_chk.setChecked(False)
+        assert sdlg.batch_delay_spin.value() == 10
+        sdlg.batch_delay_spin.setValue(15)
         sdlg._on_save()
         saved_cfg = sdlg.get_config()
         assert type(saved_cfg.extension_load_mode) is ExtensionLoadMode
         assert saved_cfg.portrait_width == 760
         assert saved_cfg.throttle_hidden_tabs is False
         assert saved_cfg.auto_reload_on_crash is False
+        assert saved_cfg.batch_delay_seconds == 15
         store.save(saved_cfg)
         sdlg.close()
     finally:
@@ -287,6 +290,7 @@ def test_profile_and_settings_dialogs_save_real_enums_to_disk(qapp, tmp_path: Pa
     assert reloaded.portrait_width == 760
     assert reloaded.throttle_hidden_tabs is False
     assert reloaded.auto_reload_on_crash is False
+    assert reloaded.batch_delay_seconds == 15
 
 
 def test_crash_recovery_watchdog_and_backoff(
@@ -383,5 +387,134 @@ def test_crash_recovery_watchdog_and_backoff(
         monkeypatch.setattr(win._tabs_by_profile[prof.id], "get_window_title", lambda: "Aw, Snap!")
         win._on_tick()
         assert renderer_triggers == [(prof.id, "aw_snap_title")]
+    finally:
+        win.close()
+
+
+def test_sequential_batch_start_and_reload_queues(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    from PySide6.QtCore import QTimer
+    from cmp_app.browser.process_manager import ProfileRuntimeState, ProfileStatus
+
+    store = ConfigStore(data_dir=tmp_path)
+    cfg = store.load()
+    cfg.profiles[0].name = "P1"
+    p2 = store.add_profile(cfg, ProfileConfig(name="P2"))
+    p3 = store.add_profile(cfg, ProfileConfig(name="P3"))
+    cfg.batch_delay_seconds = 10
+    store.save(cfg)
+
+    win = MainWindow(config_store=store)
+    try:
+        events: list[tuple] = []
+
+        # Run workers synchronously so we assert exact sequential order deterministically
+        def _sync_run_worker(fn, on_ok=None, on_err=None, *args, **kwargs):
+            try:
+                res = fn(*args, **kwargs)
+                if on_ok:
+                    on_ok(res)
+            except Exception as exc:
+                if on_err:
+                    on_err(str(exc))
+            return None
+
+        monkeypatch.setattr(win, "_run_worker", _sync_run_worker)
+        monkeypatch.setattr(win, "_poll_cdp_page_title", lambda _pid: None)
+
+        def _fake_start(app_config, profile, **_kw):
+            events.append(("start", profile.name))
+            return ProfileRuntimeState(profile_id=profile.id, status=ProfileStatus.RUNNING, pid=100)
+
+        def _fake_wait_load(profile, timeout=30.0, cancel_event=None):
+            events.append(("wait_load", profile.name))
+            return True, "https://example.com"
+
+        monkeypatch.setattr(win._browser_manager, "start_profile", _fake_start)
+        monkeypatch.setattr(win._browser_manager, "wait_for_profile_page_load", _fake_wait_load)
+
+        delays_scheduled: list[int] = []
+
+        def _fake_single_shot(ms: int, fn):
+            if ms >= 5000:
+                delays_scheduled.append(ms)
+                events.append(("delay_ms", ms))
+            fn()
+
+        monkeypatch.setattr(QTimer, "singleShot", _fake_single_shot)
+
+        # 1. Start All runs strictly sequentially (P1 -> load -> 10s -> P2 -> load -> 10s -> P3 -> load)
+        #    and MUST keep user on Dashboard (_home_active stays True)
+        assert win._home_active is True
+        win.start_all_profiles()
+        assert win._home_active is True
+        assert win._batch_start_active is False
+        assert delays_scheduled == [10000, 10000]
+        assert events == [
+            ("start", "P1"),
+            ("wait_load", "P1"),
+            ("delay_ms", 10000),
+            ("start", "P2"),
+            ("wait_load", "P2"),
+            ("delay_ms", 10000),
+            ("start", "P3"),
+            ("wait_load", "P3"),
+        ]
+
+        # 2. Reload All runs strictly sequentially in config order, wakes/sleeps hidden tabs,
+        #    waits delay between profiles (not after last), and honors cancel_event!
+        reload_events: list[tuple] = []
+        wake_events: list[tuple[str, bool]] = []
+        running_ids = [cfg.profiles[0].id, p2.id, p3.id]
+        monkeypatch.setattr(win._browser_manager, "list_running_ids", lambda: list(running_ids))
+
+        def _fake_reload_ext(app_config, profile, **kwargs):
+            reload_events.append(("reload", profile.name, kwargs.get("source")))
+            return True, f"[{profile.name}] OK"
+
+        monkeypatch.setattr(win._browser_manager, "reload_extension", _fake_reload_ext)
+
+        # Use short 0.05s delay to verify ordering + no trailing sleep
+        res = win._browser_manager.reload_all_extensions(
+            win._config,
+            source="pull_and_reload",
+            delay_seconds=0.05,
+            wake_cb=lambda pid, w: wake_events.append((pid, w)),
+        )
+        assert list(res.keys()) == running_ids
+        assert reload_events == [
+            ("reload", "P1", "pull_and_reload"),
+            ("reload", "P2", "pull_and_reload"),
+            ("reload", "P3", "pull_and_reload"),
+        ]
+        assert wake_events == [
+            (running_ids[0], True),
+            (running_ids[0], False),
+            (running_ids[1], True),
+            (running_ids[1], False),
+            (running_ids[2], True),
+            (running_ids[2], False),
+        ]
+
+        # Cancel mid-queue after P1 -> P2 and P3 must NOT be reloaded!
+        reload_events.clear()
+        cancel_ev = threading.Event()
+
+        def _cancel_after_p1(app_config, profile, **kwargs):
+            reload_events.append(("reload", profile.name))
+            cancel_ev.set()
+            return True, "OK"
+
+        monkeypatch.setattr(win._browser_manager, "reload_extension", _cancel_after_p1)
+        res_cancelled = win._browser_manager.reload_all_extensions(
+            win._config,
+            source="reload_all",
+            delay_seconds=10.0,
+            cancel_event=cancel_ev,
+        )
+        assert reload_events == [("reload", "P1")]
+        assert list(res_cancelled.keys()) == [running_ids[0]]
     finally:
         win.close()

@@ -5,10 +5,11 @@ from __future__ import annotations
 import copy
 import os
 import sys
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
@@ -99,6 +100,29 @@ class _UpdateDownloadWorker(QThread):
                 progress_cb=lambda msg, pct: self.progress_changed.emit(msg, pct),
             )
             self.staged_ok.emit(staged_dir)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class _BatchReloadWorker(QThread):
+    """Background worker for sequential Reload All / Pull & Reload with UI-thread progress & wake signals."""
+
+    step_progress = Signal(str)
+    wake_profile = Signal(str, bool)
+    finished_ok = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, task_fn: Callable[[Callable[[str], None], Callable[[str, bool], None]], Any], parent=None) -> None:
+        super().__init__(parent)
+        self._task_fn = task_fn
+
+    def run(self) -> None:
+        try:
+            res = self._task_fn(
+                lambda msg: self.step_progress.emit(msg),
+                lambda pid, wake: self.wake_profile.emit(pid, wake),
+            )
+            self.finished_ok.emit(res)
         except Exception as exc:
             self.failed.emit(str(exc))
 
@@ -294,6 +318,14 @@ class MainWindow(QMainWindow):
         self._crash_history: dict[str, list[float]] = {}
         self._total_crash_counts: dict[str, int] = {}
         self._app_closing: bool = False
+        self._batch_start_queue: list[str] = []
+        self._batch_start_total: int = 0
+        self._batch_start_done: int = 0
+        self._batch_start_ok: int = 0
+        self._batch_start_active: bool = False
+        self._batch_start_cancel: threading.Event | None = None
+        self._batch_reload_cancel: threading.Event | None = None
+        self._batch_reload_workers: set[QThread] = set()
 
         self._build_ui()
         self._setup_shortcuts()
@@ -1753,12 +1785,14 @@ class MainWindow(QMainWindow):
                 self._config.portrait_width = new_cfg.portrait_width
                 self._config.throttle_hidden_tabs = new_cfg.throttle_hidden_tabs
                 self._config.auto_reload_on_crash = new_cfg.auto_reload_on_crash
+                self._config.batch_delay_seconds = new_cfg.batch_delay_seconds
                 self._config.extension = new_cfg.extension
                 self._config_store.save(self._config)
                 self.append_log(
                     f"Đã lưu cài đặt (Chiều rộng dọc: {self._config.portrait_width}px, "
                     f"Tiết kiệm CPU tab ẩn: {'Bật' if self._config.throttle_hidden_tabs else 'Tắt'}, "
-                    f"Tự reload khi crash: {'Bật' if self._config.auto_reload_on_crash else 'Tắt'})."
+                    f"Tự reload khi crash: {'Bật' if self._config.auto_reload_on_crash else 'Tắt'}, "
+                    f"Chờ hàng loạt: {self._config.batch_delay_seconds}s)."
                 )
                 if portrait_width_changed and self._is_portrait:
                     self._apply_portrait_geometry()
@@ -1837,14 +1871,216 @@ class MainWindow(QMainWindow):
         )
         self._refresh_all_ui()
 
+    def _set_profile_wake_from_worker(self, profile_id: str, waking: bool) -> None:
+        tab = self._tabs_by_profile.get(profile_id)
+        if tab is not None:
+            tab.set_recovery_wake(waking)
+
+    def _cancel_active_batches(self) -> None:
+        """Immediately cancel any running sequential Start All / Reload All queues."""
+        if self._batch_start_active or self._batch_start_queue:
+            self._batch_start_queue.clear()
+            self._batch_start_active = False
+            if self._batch_start_cancel is not None:
+                self._batch_start_cancel.set()
+            self.dashboard_tab.set_start_all_busy(False)
+        if self._batch_reload_cancel is not None:
+            self._batch_reload_cancel.set()
+
     def start_all_profiles(self) -> None:
-        for prof in self._config.profiles:
-            if not self._browser_manager.is_running(prof.id) and prof.id not in self._tabs_by_profile:
-                self.start_or_focus_profile(prof.id)
+        """Open all stopped profiles sequentially (wait page load complete + batch_delay_seconds), staying on Dashboard."""
+        if self._batch_start_active:
+            return
+
+        pending = [
+            prof.id
+            for prof in self._config.profiles
+            if not self._browser_manager.is_running(prof.id)
+            and prof.id not in self._tabs_by_profile
+        ]
+        if not pending:
+            msg = "Tất cả các profile đã được mở."
+            self.append_log(msg)
+            self.dashboard_tab.set_sync_feedback(msg, state="info")
+            return
+
+        self._batch_start_queue = list(pending)
+        self._batch_start_total = len(pending)
+        self._batch_start_done = 0
+        self._batch_start_ok = 0
+        self._batch_start_active = True
+        self._batch_start_cancel = threading.Event()
+
+        self.dashboard_tab.set_start_all_busy(True)
+        delay_s = int(self._config.batch_delay_seconds)
+        start_msg = (
+            f"Bắt đầu mở hàng loạt {self._batch_start_total} profile lần lượt "
+            f"(chờ tải xong + nghỉ {delay_s}s mỗi profile)..."
+        )
+        self.append_log(start_msg)
+        self.dashboard_tab.set_sync_feedback(start_msg, state="info")
+        self._process_next_batch_start()
+
+    def _finish_batch_start(self, *, cancelled: bool = False) -> None:
+        self._batch_start_active = False
+        self._batch_start_queue.clear()
+        self.dashboard_tab.set_start_all_busy(False)
+        now_str = datetime.now().strftime("%H:%M:%S")
+        if cancelled:
+            msg = f"Đã hủy mở hàng loạt ({self._batch_start_ok}/{self._batch_start_total} profile đã mở)."
+            self.append_log(msg)
+            self.dashboard_tab.set_sync_feedback(msg, state="info")
+        else:
+            msg = (
+                f"Hoàn tất mở hàng loạt: {self._batch_start_ok}/{self._batch_start_total} "
+                f"profile sẵn sàng ({now_str})."
+            )
+            self.append_log(msg)
+            self.dashboard_tab.set_sync_feedback(
+                msg, state="ok" if self._batch_start_ok == self._batch_start_total else "error"
+            )
+        self._refresh_all_ui()
+
+    def _process_next_batch_start(self) -> None:
+        cancel_ev = self._batch_start_cancel
+        if (
+            self._app_closing
+            or not self._batch_start_active
+            or (cancel_ev is not None and cancel_ev.is_set())
+        ):
+            self._finish_batch_start(cancelled=True)
+            return
+
+        while self._batch_start_queue:
+            next_id = self._batch_start_queue.pop(0)
+            prof = self._find_profile(next_id)
+            if (
+                prof is None
+                or self._browser_manager.is_running(next_id)
+                or next_id in self._tabs_by_profile
+            ):
+                continue
+            self._start_one_profile_in_batch(prof, cancel_ev)
+            return
+
+        self._finish_batch_start(cancelled=False)
+
+    def _start_one_profile_in_batch(
+        self, prof: ProfileConfig, cancel_ev: threading.Event | None
+    ) -> None:
+        step_num = self._batch_start_done + 1
+        total = self._batch_start_total
+
+        # Keep user on current view (Dashboard stays visible; new tab loads invisibly unthrottled)
+        tab, _idx = self._register_browser_tab(prof)
+        if self._home_active:
+            tab.setVisible(False)
+            tab.set_tab_active(False)
+            tab.set_recovery_wake(True)
+        else:
+            self._sync_browser_stage_layout(focus_profile_id=self._current_profile_id())
+            if not tab._is_active_tab:
+                tab.set_recovery_wake(True)
+
+        msg = f"Mở hàng loạt ({step_num}/{total}): Đang khởi chạy '{prof.name}'..."
+        self.append_log(msg)
+        self.dashboard_tab.set_sync_feedback(msg, state="info")
+        self._refresh_all_ui()
+
+        def _advance_after_profile(ok_started: bool) -> None:
+            self._batch_start_done += 1
+            if ok_started:
+                self._batch_start_ok += 1
+
+            if (
+                self._app_closing
+                or not self._batch_start_active
+                or (cancel_ev is not None and cancel_ev.is_set())
+            ):
+                self._release_recovery_wake_later(prof.id, delay_ms=0)
+                self._finish_batch_start(cancelled=True)
+                return
+
+            has_more = bool(self._batch_start_queue)
+            delay_s = max(0, int(self._config.batch_delay_seconds))
+            if has_more and ok_started and delay_s > 0:
+                next_prof = self._find_profile(self._batch_start_queue[0])
+                next_name = next_prof.name if next_prof is not None else "profile tiếp theo"
+                wait_msg = (
+                    f"Mở hàng loạt ({step_num}/{total}): '{prof.name}' đã tải xong — "
+                    f"chờ {delay_s}s trước khi mở '{next_name}'..."
+                )
+                self.append_log(wait_msg)
+                self.dashboard_tab.set_sync_feedback(wait_msg, state="info")
+
+                def _after_delay() -> None:
+                    self._release_recovery_wake_later(prof.id, delay_ms=0)
+                    self._process_next_batch_start()
+
+                QTimer.singleShot(delay_s * 1000, _after_delay)
+            else:
+                self._release_recovery_wake_later(prof.id, delay_ms=1500 if ok_started else 0)
+                self._process_next_batch_start()
+
+        def _on_started(state: ProfileRuntimeState) -> None:
+            tab_ref = self._tabs_by_profile.get(prof.id)
+            if tab_ref is not None:
+                tab_ref.attach_process(state.pid, state.wm_class)
+            self._poll_cdp_page_title(prof.id)
+            self._refresh_all_ui()
+
+            if (
+                self._app_closing
+                or not self._batch_start_active
+                or (cancel_ev is not None and cancel_ev.is_set())
+            ):
+                _advance_after_profile(True)
+                return
+
+            load_msg = f"Mở hàng loạt ({step_num}/{total}): Đang chờ trang web '{prof.name}' tải hoàn tất..."
+            self.dashboard_tab.set_sync_feedback(load_msg, state="info")
+
+            def _on_loaded(res: tuple[bool, str]) -> None:
+                ok_load, detail = res
+                if ok_load:
+                    self.append_log(f"[{prof.name}] Trang web đã tải hoàn tất ({detail}).")
+                else:
+                    self.append_log(f"[Cảnh báo] [{prof.name}] {detail}")
+                self._poll_cdp_page_title(prof.id)
+                _advance_after_profile(True)
+
+            def _on_load_err(err: str) -> None:
+                self.append_log(f"[Cảnh báo] [{prof.name}] Lỗi chờ tải trang: {err}")
+                _advance_after_profile(True)
+
+            self._run_worker(
+                self._browser_manager.wait_for_profile_page_load,
+                on_ok=_on_loaded,
+                on_err=_on_load_err,
+                profile=prof,
+                timeout=30.0,
+                cancel_event=cancel_ev,
+            )
+
+        def _on_start_err(err: str) -> None:
+            self.append_log(f"[Lỗi] [{prof.name}] Không thể mở Chrome trong hàng loạt: {err}")
+            self._remove_browser_tab(prof.id)
+            self._refresh_all_ui()
+            _advance_after_profile(False)
+
+        self._run_worker(
+            self._browser_manager.start_profile,
+            on_ok=_on_started,
+            on_err=_on_start_err,
+            app_config=self._config,
+            profile=prof,
+        )
 
     def stop_profile(self, profile_id: str) -> None:
         prof = self._find_profile(profile_id)
         name = prof.name if prof else profile_id
+        if profile_id in self._batch_start_queue:
+            self._batch_start_queue = [p for p in self._batch_start_queue if p != profile_id]
         self._stopping_profiles.add(profile_id)
         self._recovering_profiles.discard(profile_id)
         self._renderer_fail_counts.pop(profile_id, None)
@@ -1864,6 +2100,7 @@ class MainWindow(QMainWindow):
         )
 
     def stop_all_profiles(self) -> None:
+        self._cancel_active_batches()
         all_ids = set(self._tabs_by_profile.keys()) | set(self._browser_manager.list_running_ids())
         self._stopping_profiles.update(all_ids)
         self._recovering_profiles.difference_update(all_ids)
@@ -1962,6 +2199,30 @@ class MainWindow(QMainWindow):
             source="reload_single",
         )
 
+    def _run_batch_reload_worker(
+        self,
+        task_fn: Callable[[Callable[[str], None], Callable[[str, bool], None]], Any],
+        *,
+        on_ok: Callable[[Any], None],
+        on_err: Callable[[str], None],
+    ) -> _BatchReloadWorker:
+        worker = _BatchReloadWorker(task_fn, parent=self)
+        self._batch_reload_workers.add(worker)
+
+        def _cleanup() -> None:
+            self._batch_reload_workers.discard(worker)
+            worker.deleteLater()
+
+        worker.step_progress.connect(
+            lambda msg: self.dashboard_tab.set_sync_feedback(msg, state="info")
+        )
+        worker.wake_profile.connect(self._set_profile_wake_from_worker)
+        worker.finished_ok.connect(on_ok)
+        worker.failed.connect(on_err)
+        worker.finished.connect(_cleanup)
+        worker.start()
+        return worker
+
     def reload_all_extensions(self) -> None:
         running = self._browser_manager.list_running_ids()
         if not running:
@@ -1971,17 +2232,42 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Reload All Extensions", msg)
             return
 
+        cancel_ev = threading.Event()
+        self._batch_reload_cancel = cancel_ev
+        delay_s = int(self._config.batch_delay_seconds)
         self.dashboard_tab.set_reload_all_busy(True)
-        self.dashboard_tab.set_sync_feedback(
-            f"Đang reload extension cho {len(running)} profile đang chạy...", state="info"
+        init_msg = (
+            f"Đang reload lần lượt {len(running)} profile đang chạy "
+            f"(chờ tải xong + nghỉ {delay_s}s mỗi profile)..."
         )
-        self.append_log(f"Đang reload extension cho {len(running)} profile đang chạy...")
+        self.dashboard_tab.set_sync_feedback(init_msg, state="info")
+        self.append_log(init_msg)
+
+        def _task(
+            progress_cb: Callable[[str], None], wake_cb: Callable[[str, bool], None]
+        ) -> dict[str, tuple[bool, str]]:
+            return self._browser_manager.reload_all_extensions(
+                self._config,
+                source="reload_all",
+                delay_seconds=delay_s,
+                progress_cb=progress_cb,
+                wake_cb=wake_cb,
+                cancel_event=cancel_ev,
+            )
 
         def _done(results: dict[str, tuple[bool, str]]) -> None:
             self.dashboard_tab.set_reload_all_busy(False)
+            if self._batch_reload_cancel is cancel_ev:
+                self._batch_reload_cancel = None
             ok_cnt = sum(1 for ok, _ in results.values() if ok)
             total = len(results)
             now_str = datetime.now().strftime("%H:%M:%S")
+            if cancel_ev.is_set():
+                summary = f"Đã hủy Reload All ({ok_cnt}/{total} profile đã reload)."
+                self.append_log(summary)
+                self.dashboard_tab.set_sync_feedback(summary, state="info")
+                self._refresh_all_ui()
+                return
             summary = f"Hoàn tất reload extension: {ok_cnt}/{total} profile thành công ({now_str})."
             self.append_log(summary)
             failed_lines = [msg for ok, msg in results.values() if not ok]
@@ -1999,17 +2285,13 @@ class MainWindow(QMainWindow):
 
         def _err(err: str) -> None:
             self.dashboard_tab.set_reload_all_busy(False)
+            if self._batch_reload_cancel is cancel_ev:
+                self._batch_reload_cancel = None
             self.dashboard_tab.set_sync_feedback(f"Reload All lỗi: {err}", state="error")
             self.append_log(f"[Lỗi] Reload All thất bại: {err}")
             QMessageBox.warning(self, "Reload All Extensions", f"Reload All thất bại:\n{err}")
 
-        self._run_worker(
-            self._browser_manager.reload_all_extensions,
-            on_ok=_done,
-            on_err=_err,
-            app_config=self._config,
-            source="reload_all",
-        )
+        self._run_batch_reload_worker(_task, on_ok=_done, on_err=_err)
 
     def pull_github_and_reload_all(self) -> None:
         if not self._config.extension.github_repo_url.strip():
@@ -2021,16 +2303,21 @@ class MainWindow(QMainWindow):
             self.open_settings_dialog()
             return
 
+        cancel_ev = threading.Event()
+        self._batch_reload_cancel = cancel_ev
+        delay_s = int(self._config.batch_delay_seconds)
         self.dashboard_tab.set_pull_busy(True)
         self.dashboard_tab.set_sync_feedback(
             "Đang kết nối GitHub & kéo phiên bản extension mới nhất...", state="info"
         )
         self.append_log("Đang pull phiên bản extension mới nhất từ GitHub...")
 
-        def _task() -> tuple[SyncResult, dict[str, tuple[bool, str]]]:
+        def _task(
+            progress_cb: Callable[[str], None], wake_cb: Callable[[str, bool], None]
+        ) -> tuple[SyncResult, dict[str, tuple[bool, str]]]:
             sync_res = GitHubExtensionSync.sync(self._config.extension)
             reload_res: dict[str, tuple[bool, str]] = {}
-            if sync_res.ok and self._browser_manager.list_running_ids():
+            if sync_res.ok and self._browser_manager.list_running_ids() and not cancel_ev.is_set():
                 reload_res = self._browser_manager.reload_all_extensions(
                     self._config,
                     source="pull_and_reload",
@@ -2038,11 +2325,17 @@ class MainWindow(QMainWindow):
                     old_commit=sync_res.old_commit,
                     new_commit=sync_res.new_commit,
                     commit_message=sync_res.commit_message,
+                    delay_seconds=delay_s,
+                    progress_cb=progress_cb,
+                    wake_cb=wake_cb,
+                    cancel_event=cancel_ev,
                 )
             return sync_res, reload_res
 
         def _done(payload: tuple[SyncResult, dict[str, tuple[bool, str]]]) -> None:
             self.dashboard_tab.set_pull_busy(False)
+            if self._batch_reload_cancel is cancel_ev:
+                self._batch_reload_cancel = None
             sync_res, reload_res = payload
             now_str = datetime.now().strftime("%H:%M:%S")
             for line in sync_res.logs:
@@ -2104,11 +2397,13 @@ class MainWindow(QMainWindow):
 
         def _err(err: str) -> None:
             self.dashboard_tab.set_pull_busy(False)
+            if self._batch_reload_cancel is cancel_ev:
+                self._batch_reload_cancel = None
             self.dashboard_tab.set_sync_feedback(f"Pull & Reload lỗi: {err}", state="error")
             self.append_log(f"[Lỗi] Pull & Reload thất bại: {err}")
             QMessageBox.warning(self, "Pull & Reload thất bại", str(err))
 
-        self._run_worker(_task, on_ok=_done, on_err=_err)
+        self._run_batch_reload_worker(_task, on_ok=_done, on_err=_err)
 
     def check_profile_proxy(self, profile_id: str) -> None:
         prof = self._find_profile(profile_id)
@@ -2239,6 +2534,7 @@ class MainWindow(QMainWindow):
             self.dashboard_tab.set_update_busy(False)
             try:
                 self._app_closing = True
+                self._cancel_active_batches()
                 self._tick_timer.stop()
                 for pid in list(self._tabs_by_profile.keys()):
                     self._remove_browser_tab(pid)
@@ -2273,6 +2569,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self._app_closing = True
+        self._cancel_active_batches()
         self._tick_timer.stop()
         for pid in list(self._tabs_by_profile.keys()):
             self._remove_browser_tab(pid)

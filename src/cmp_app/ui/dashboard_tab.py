@@ -260,6 +260,10 @@ class DashboardTab(QWidget):
         self.reload_all_btn.setEnabled(not busy)
         self.reload_all_btn.setText("Đang reload..." if busy else "Reload All")
 
+    def set_start_all_busy(self, busy: bool) -> None:
+        self.start_all_btn.setEnabled(not busy)
+        self.start_all_btn.setText("Đang mở lần lượt..." if busy else "Mở tất cả")
+
     def set_sync_feedback(self, message: str, *, state: str = "info") -> None:
         """Display a live status banner right under the Pull & Reload action buttons."""
         if not message:

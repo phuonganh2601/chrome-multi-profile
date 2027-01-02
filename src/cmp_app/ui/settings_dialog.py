@@ -282,6 +282,17 @@ class SettingsDialog(QDialog):
         )
         mode_form.addRow("Độ rộng màn hình dọc:", self.portrait_width_spin)
 
+        self.batch_delay_spin = QSpinBox()
+        self.batch_delay_spin.setRange(0, 300)
+        self.batch_delay_spin.setSingleStep(1)
+        self.batch_delay_spin.setSuffix(" giây")
+        self.batch_delay_spin.setFixedWidth(130)
+        self.batch_delay_spin.setToolTip(
+            "Khi bấm Mở tất cả, Reload All hoặc Pull & Reload: làm lần lượt từng profile,\n"
+            "chờ trang web tải xong rồi nghỉ đúng số giây này trước khi sang profile tiếp theo (giảm tải CPU/RAM)."
+        )
+        mode_form.addRow("Chờ giữa các profile (hàng loạt):", self.batch_delay_spin)
+
         layout.addWidget(mode_group)
 
         # Persistent Data Directory & App Version / 1-Click Update
@@ -350,6 +361,7 @@ class SettingsDialog(QDialog):
         self.throttle_hidden_chk.setChecked(self._config.throttle_hidden_tabs)
         self.auto_reload_crash_chk.setChecked(self._config.auto_reload_on_crash)
         self.portrait_width_spin.setValue(self._config.portrait_width)
+        self.batch_delay_spin.setValue(self._config.batch_delay_seconds)
         self._refresh_ext_preview()
 
     def _populate_detected_browsers(self) -> None:
@@ -535,6 +547,7 @@ class SettingsDialog(QDialog):
         self._config.throttle_hidden_tabs = self.throttle_hidden_chk.isChecked()
         self._config.auto_reload_on_crash = self.auto_reload_crash_chk.isChecked()
         self._config.portrait_width = int(self.portrait_width_spin.value())
+        self._config.batch_delay_seconds = int(self.batch_delay_spin.value())
         self._config.extension = self._current_ext_config()
         self.accept()
 

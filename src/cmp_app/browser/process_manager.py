@@ -11,7 +11,6 @@ import sys
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -662,7 +661,7 @@ class BrowserProcessManager:
             sig_ok, sig_msg = cdp.dispatch_extension_reload_signal(
                 payload,
                 extension_id=state.extension_id,
-                wait_ready_timeout=12.0 if reloaded_pages > 0 else 2.5,
+                wait_ready_timeout=30.0 if reloaded_pages > 0 else 2.5,
                 ignore_window_token=pre_reload_token if (stamped and reloaded_pages > 0) else "",
             )
             self._log(base_msg)
@@ -673,6 +672,31 @@ class BrowserProcessManager:
             self._log(err)
             return False, err
 
+    def wait_for_profile_page_load(
+        self,
+        profile: ProfileConfig,
+        *,
+        timeout: float = 30.0,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[bool, str]:
+        """Wait for a running profile's startup page to finish loading (readyState === 'complete')."""
+        with self._lock:
+            state = self._states.get(profile.id)
+            if not self.is_running(profile.id) or state is None or state.cdp is None:
+                return False, "Profile chưa chạy."
+            cdp = state.cdp
+        ok, detail = cdp.wait_for_page_load(
+            startup_url=profile.startup_url,
+            timeout=timeout,
+            cancel_event=cancel_event,
+        )
+        if ok:
+            try:
+                cdp.enable_crash_observer(timeout=2.0)
+            except Exception:
+                pass
+        return ok, detail
+
     def reload_all_extensions(
         self,
         app_config: AppConfig,
@@ -682,35 +706,43 @@ class BrowserProcessManager:
         old_commit: str = "",
         new_commit: str = "",
         commit_message: str = "",
+        delay_seconds: float | None = None,
+        progress_cb: Callable[[str], None] | None = None,
+        wake_cb: Callable[[str, bool], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> dict[str, tuple[bool, str]]:
-        """Reload shared extension across all currently running profiles (concurrently)."""
-        profile_map = {p.id: p for p in app_config.profiles}
-        targets = [
-            profile_map[pid]
-            for pid in self.list_running_ids()
-            if pid in profile_map
-        ]
+        """Reload shared extension sequentially (one profile at a time: wait page complete + delay_seconds)."""
+        running_set = set(self.list_running_ids())
+        targets = [p for p in app_config.profiles if p.id in running_set]
         if not targets:
             return {}
-        if len(targets) == 1:
-            prof = targets[0]
-            return {
-                prof.id: self.reload_extension(
-                    app_config,
-                    prof,
-                    source=source,
-                    git_changed=git_changed,
-                    old_commit=old_commit,
-                    new_commit=new_commit,
-                    commit_message=commit_message,
-                )
-            }
 
+        wait_sec = (
+            float(app_config.batch_delay_seconds)
+            if delay_seconds is None
+            else max(0.0, float(delay_seconds))
+        )
+        total = len(targets)
         results: dict[str, tuple[bool, str]] = {}
-        with ThreadPoolExecutor(max_workers=min(len(targets), MAX_PROFILES)) as pool:
-            futures = {
-                prof.id: pool.submit(
-                    self.reload_extension,
+
+        for idx, prof in enumerate(targets, start=1):
+            if cancel_event is not None and cancel_event.is_set():
+                self._log("Đã hủy hàng đợi reload hàng loạt.")
+                break
+
+            if wake_cb is not None:
+                try:
+                    wake_cb(prof.id, True)
+                except Exception:
+                    pass
+
+            if progress_cb is not None:
+                progress_cb(
+                    f"Reload hàng loạt ({idx}/{total}): Đang reload & chờ tải xong '{prof.name}'..."
+                )
+
+            try:
+                res = self.reload_extension(
                     app_config,
                     prof,
                     source=source,
@@ -719,10 +751,37 @@ class BrowserProcessManager:
                     new_commit=new_commit,
                     commit_message=commit_message,
                 )
-                for prof in targets
-            }
-            for pid, fut in futures.items():
-                results[pid] = fut.result()
+                results[prof.id] = res
+            finally:
+                is_last = idx >= total
+                if not is_last and wait_sec > 0 and (cancel_event is None or not cancel_event.is_set()):
+                    next_name = targets[idx].name
+                    secs_int = int(round(wait_sec))
+                    msg = (
+                        f"Reload hàng loạt ({idx}/{total}): '{prof.name}' đã tải xong — "
+                        f"chờ {secs_int}s trước khi reload '{next_name}'..."
+                    )
+                    self._log(msg)
+                    if progress_cb is not None:
+                        progress_cb(msg)
+
+                    # Sleep in 1s slices (or wait on cancel_event) so Stop All / Close cancels immediately
+                    remaining = wait_sec
+                    while remaining > 0:
+                        step = min(1.0, remaining)
+                        if cancel_event is not None:
+                            if cancel_event.wait(timeout=step):
+                                break
+                        else:
+                            time.sleep(step)
+                        remaining -= step
+
+                if wake_cb is not None:
+                    try:
+                        wake_cb(prof.id, False)
+                    except Exception:
+                        pass
+
         return results
 
     def hot_update_proxy(self, profile: ProfileConfig) -> None:

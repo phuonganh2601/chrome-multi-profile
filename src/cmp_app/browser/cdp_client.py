@@ -639,6 +639,81 @@ class CdpClient:
 
         return False
 
+    def wait_for_page_load(
+        self,
+        *,
+        startup_url: str = "",
+        timeout: float = 30.0,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[bool, str]:
+        """Wait until the active web page target reaches document.readyState === 'complete'."""
+        deadline = time.monotonic() + max(1.0, timeout)
+        expect_http = (startup_url or "").strip().lower().startswith(("http://", "https://"))
+        last_status = "Đang chờ trang web khởi tạo..."
+
+        while time.monotonic() < deadline and not self._closed:
+            if cancel_event is not None and cancel_event.is_set():
+                return False, "Đã hủy."
+            try:
+                pages = self._find_web_page_targets(timeout=3.0)
+            except Exception as exc:
+                last_status = str(exc)
+                time.sleep(0.3)
+                continue
+
+            http_pages = [
+                p for p in pages if str(p.get("url") or "").startswith(("http://", "https://"))
+            ]
+            candidates = http_pages if expect_http else (http_pages or pages)
+            if not candidates:
+                time.sleep(0.3)
+                continue
+
+            target_id = str(candidates[0].get("targetId") or "")
+            if not target_id:
+                time.sleep(0.3)
+                continue
+
+            sid = ""
+            try:
+                attached = self.send(
+                    "Target.attachToTarget",
+                    {"targetId": target_id, "flatten": True},
+                    timeout=4.0,
+                )
+                sid = str(attached.get("sessionId") or "")
+                if not sid:
+                    time.sleep(0.3)
+                    continue
+                res = self.send(
+                    "Runtime.evaluate",
+                    {
+                        "expression": (
+                            "({ state: document.readyState, href: String(location.href || '') })"
+                        ),
+                        "returnByValue": True,
+                    },
+                    session_id=sid,
+                    timeout=4.0,
+                )
+                val = (res.get("result") or {}).get("value") or {}
+                doc_state = str(val.get("state") or "")
+                href = str(val.get("href") or "")
+                if doc_state == "complete" and (not expect_http or href.startswith(("http://", "https://"))):
+                    return True, href or "complete"
+                last_status = f"Đang tải ({doc_state or 'loading'}): {href or 'about:blank'}"
+            except Exception as exc:
+                last_status = str(exc)
+            finally:
+                if sid:
+                    try:
+                        self.send("Target.detachFromTarget", {"sessionId": sid}, timeout=2.0)
+                    except Exception:
+                        pass
+            time.sleep(0.35)
+
+        return False, f"Quá thời gian chờ tải trang ({int(timeout)}s): {last_status}"
+
     def stamp_pre_reload_token(self, token: str) -> bool:
         """Stamp a transient token on the active web page window before calling Page.reload.
 
