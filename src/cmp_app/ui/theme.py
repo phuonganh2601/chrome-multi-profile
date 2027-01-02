@@ -221,6 +221,29 @@ QPushButton#PortraitTabDropdown[homeActive="true"] {
     border-color: #334155;
 }
 
+QPushButton[portraitNav="true"] {
+    background-color: #0F172A;
+    border: 1px solid #334155;
+    border-radius: 7px;
+    padding: 0px;
+    margin-right: 3px;
+    min-width: 34px;
+    max-width: 34px;
+    min-height: 34px;
+    max-height: 34px;
+}
+QPushButton[portraitNav="true"]:hover {
+    background-color: #1E293B;
+    border-color: #475569;
+}
+QPushButton[portraitNav="true"]:pressed {
+    background-color: #283548;
+}
+QPushButton[portraitNav="true"]:disabled {
+    background-color: #162033;
+    border-color: #1E293B;
+}
+
 QPushButton#PortraitTabClose {
     background-color: #0F172A;
     border: 1px solid #334155;

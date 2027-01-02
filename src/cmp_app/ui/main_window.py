@@ -105,14 +105,21 @@ class _UpdateDownloadWorker(QThread):
 
 
 class _BatchReloadWorker(QThread):
-    """Background worker for sequential Reload All / Pull & Reload with UI-thread progress & wake signals."""
+    """Background worker for sequential Reload All / Pull & Reload with UI-thread progress, wake, and focus signals."""
 
     step_progress = Signal(str)
     wake_profile = Signal(str, bool)
+    focus_profile = Signal(str)
     finished_ok = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, task_fn: Callable[[Callable[[str], None], Callable[[str, bool], None]], Any], parent=None) -> None:
+    def __init__(
+        self,
+        task_fn: Callable[
+            [Callable[[str], None], Callable[[str, bool], None], Callable[[str], None]], Any
+        ],
+        parent=None,
+    ) -> None:
         super().__init__(parent)
         self._task_fn = task_fn
 
@@ -121,6 +128,7 @@ class _BatchReloadWorker(QThread):
             res = self._task_fn(
                 lambda msg: self.step_progress.emit(msg),
                 lambda pid, wake: self.wake_profile.emit(pid, wake),
+                lambda pid: self.focus_profile.emit(pid),
             )
             self.finished_ok.emit(res)
         except Exception as exc:
@@ -622,12 +630,36 @@ class MainWindow(QMainWindow):
         self.portrait_tab_btn.setIcon(get_icon("tab", color="#94A3B8", size=15))
         self.portrait_tab_btn.setIconSize(QSize(15, 15))
         self.portrait_tab_btn.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
         )
+        self.portrait_tab_btn.setMinimumWidth(48)
         self.portrait_tab_btn.setProperty("homeActive", "true")
         self.portrait_tab_btn.setToolTip("Bấm để chọn tab đang mở hoặc thao tác nhanh")
         self.portrait_tab_btn.clicked.connect(self._open_portrait_tab_menu)
         bar_lay.addWidget(self.portrait_tab_btn, 1)
+
+        # Side-by-side [<] [>] quick tab-jump arrows right next to the Portrait dropdown
+        self.portrait_tab_prev_btn = QPushButton()
+        self.portrait_tab_prev_btn.setObjectName("PortraitTabPrev")
+        self.portrait_tab_prev_btn.setProperty("portraitNav", "true")
+        self.portrait_tab_prev_btn.setIcon(get_icon("chevron_left", color="#E2E8F0", size=15))
+        self.portrait_tab_prev_btn.setIconSize(QSize(15, 15))
+        self.portrait_tab_prev_btn.setFixedSize(34, 34)
+        self.portrait_tab_prev_btn.setToolTip("Profile trước đó (Alt+←)")
+        self.portrait_tab_prev_btn.clicked.connect(self.navigate_prev_profile_tab)
+        self.portrait_tab_prev_btn.setVisible(False)
+        bar_lay.addWidget(self.portrait_tab_prev_btn, 0)
+
+        self.portrait_tab_next_btn = QPushButton()
+        self.portrait_tab_next_btn.setObjectName("PortraitTabNext")
+        self.portrait_tab_next_btn.setProperty("portraitNav", "true")
+        self.portrait_tab_next_btn.setIcon(get_icon("chevron_right", color="#E2E8F0", size=15))
+        self.portrait_tab_next_btn.setIconSize(QSize(15, 15))
+        self.portrait_tab_next_btn.setFixedSize(34, 34)
+        self.portrait_tab_next_btn.setToolTip("Profile tiếp theo (Alt+→)")
+        self.portrait_tab_next_btn.clicked.connect(self.navigate_next_profile_tab)
+        self.portrait_tab_next_btn.setVisible(False)
+        bar_lay.addWidget(self.portrait_tab_next_btn, 0)
 
         self.portrait_tab_close_btn = QPushButton()
         self.portrait_tab_close_btn.setObjectName("PortraitTabClose")
@@ -786,6 +818,8 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+R"), self, activated=self._reload_current_tab_page)
         QShortcut(QKeySequence("Ctrl+W"), self, activated=self._close_current_profile_tab)
         QShortcut(QKeySequence("Alt+Home"), self, activated=self.show_dashboard)
+        QShortcut(QKeySequence("Alt+Left"), self, activated=self.navigate_prev_profile_tab)
+        QShortcut(QKeySequence("Alt+Right"), self, activated=self.navigate_next_profile_tab)
 
     # --- Portrait / Landscape Horizontal-Scroll Layout Engine ---
 
@@ -803,9 +837,19 @@ class MainWindow(QMainWindow):
         self._sync_portrait_dropdown()
 
     def _sync_portrait_dropdown(self) -> None:
-        """Keep the Portrait Dropdown Tab Switcher button & quick Close button synchronized."""
+        """Keep the Portrait Dropdown Tab Switcher, [<][>] nav arrows, & Close button synchronized."""
         total = self.tab_bar.count()
         active_pid = self._current_profile_id()
+
+        show_nav = self._is_portrait and total > 0
+        self.portrait_tab_prev_btn.setVisible(show_nav)
+        self.portrait_tab_next_btn.setVisible(show_nav)
+        can_jump = total >= 2 or (total == 1 and self._home_active)
+        self.portrait_tab_prev_btn.setEnabled(can_jump)
+        self.portrait_tab_next_btn.setEnabled(can_jump)
+        nav_color = "#E2E8F0" if can_jump else "#475569"
+        self.portrait_tab_prev_btn.setIcon(get_icon("chevron_left", color=nav_color, size=15))
+        self.portrait_tab_next_btn.setIcon(get_icon("chevron_right", color=nav_color, size=15))
 
         if total == 0:
             self.portrait_tab_btn.setIcon(get_icon("tab", color="#94A3B8", size=15))
@@ -853,6 +897,39 @@ class MainWindow(QMainWindow):
         if 0 <= index < self.tab_bar.count():
             self.tab_bar.setCurrentIndex(index)
             self._activate_profile_tab(index)
+
+    def _focus_profile_tab_by_id(self, profile_id: str) -> None:
+        idx = self._tab_index_for_profile(profile_id)
+        if idx >= 0:
+            self._select_profile_tab_by_index(idx)
+
+    def navigate_prev_profile_tab(self) -> None:
+        """Jump to the previous open profile tab (wrap-around); from Home jumps to the last tab."""
+        total = self.tab_bar.count()
+        if total == 0:
+            return
+        if self._home_active:
+            self._select_profile_tab_by_index(total - 1)
+            return
+        cur = self.tab_bar.currentIndex()
+        if cur < 0:
+            self._select_profile_tab_by_index(total - 1)
+        else:
+            self._select_profile_tab_by_index((cur - 1) % total)
+
+    def navigate_next_profile_tab(self) -> None:
+        """Jump to the next open profile tab (wrap-around); from Home jumps to the first tab."""
+        total = self.tab_bar.count()
+        if total == 0:
+            return
+        if self._home_active:
+            self._select_profile_tab_by_index(0)
+            return
+        cur = self.tab_bar.currentIndex()
+        if cur < 0:
+            self._select_profile_tab_by_index(0)
+        else:
+            self._select_profile_tab_by_index((cur + 1) % total)
 
     def _open_portrait_tab_menu(self) -> None:
         """Open a spacious, touch-friendly Dropdown menu for switching tabs & quick actions in Portrait mode."""
@@ -1888,7 +1965,7 @@ class MainWindow(QMainWindow):
             self._batch_reload_cancel.set()
 
     def start_all_profiles(self) -> None:
-        """Open all stopped profiles sequentially (wait page load complete + batch_delay_seconds), staying on Dashboard."""
+        """Open all stopped profiles sequentially: show loading tab, wait page load + batch_delay_seconds, then return Home."""
         if self._batch_start_active:
             return
 
@@ -1915,7 +1992,7 @@ class MainWindow(QMainWindow):
         delay_s = int(self._config.batch_delay_seconds)
         start_msg = (
             f"Bắt đầu mở hàng loạt {self._batch_start_total} profile lần lượt "
-            f"(chờ tải xong + nghỉ {delay_s}s mỗi profile)..."
+            f"(hiển thị tab đang tải, chờ tải xong + {delay_s}s mỗi profile rồi về Tổng quan)..."
         )
         self.append_log(start_msg)
         self.dashboard_tab.set_sync_feedback(start_msg, state="info")
@@ -1939,6 +2016,8 @@ class MainWindow(QMainWindow):
             self.dashboard_tab.set_sync_feedback(
                 msg, state="ok" if self._batch_start_ok == self._batch_start_total else "error"
             )
+        if not self._app_closing:
+            self.show_dashboard()
         self._refresh_all_ui()
 
     def _process_next_batch_start(self) -> None:
@@ -1971,16 +2050,11 @@ class MainWindow(QMainWindow):
         step_num = self._batch_start_done + 1
         total = self._batch_start_total
 
-        # Keep user on current view (Dashboard stays visible; new tab loads invisibly unthrottled)
-        tab, _idx = self._register_browser_tab(prof)
-        if self._home_active:
-            tab.setVisible(False)
-            tab.set_tab_active(False)
-            tab.set_recovery_wake(True)
-        else:
-            self._sync_browser_stage_layout(focus_profile_id=self._current_profile_id())
-            if not tab._is_active_tab:
-                tab.set_recovery_wake(True)
+        # Display this profile's real tab while loading so Chrome renders visibly at full speed
+        # (fast auto-login / SPA rendering) while previously opened tabs automatically hide.
+        _tab, idx = self._register_browser_tab(prof)
+        self.tab_bar.setCurrentIndex(idx)
+        self._activate_profile_tab(idx)
 
         msg = f"Mở hàng loạt ({step_num}/{total}): Đang khởi chạy '{prof.name}'..."
         self.append_log(msg)
@@ -1997,35 +2071,40 @@ class MainWindow(QMainWindow):
                 or not self._batch_start_active
                 or (cancel_ev is not None and cancel_ev.is_set())
             ):
-                self._release_recovery_wake_later(prof.id, delay_ms=0)
                 self._finish_batch_start(cancelled=True)
                 return
 
             has_more = bool(self._batch_start_queue)
             delay_s = max(0, int(self._config.batch_delay_seconds))
-            if has_more and ok_started and delay_s > 0:
-                next_prof = self._find_profile(self._batch_start_queue[0])
-                next_name = next_prof.name if next_prof is not None else "profile tiếp theo"
-                wait_msg = (
-                    f"Mở hàng loạt ({step_num}/{total}): '{prof.name}' đã tải xong — "
-                    f"chờ {delay_s}s trước khi mở '{next_name}'..."
-                )
+            if ok_started and delay_s > 0:
+                if has_more:
+                    next_prof = self._find_profile(self._batch_start_queue[0])
+                    next_name = next_prof.name if next_prof is not None else "profile tiếp theo"
+                    wait_msg = (
+                        f"Mở hàng loạt ({step_num}/{total}): '{prof.name}' đã tải xong — "
+                        f"chờ {delay_s}s trước khi mở '{next_name}'..."
+                    )
+                else:
+                    wait_msg = (
+                        f"Mở hàng loạt ({step_num}/{total}): '{prof.name}' đã tải xong — "
+                        f"chờ {delay_s}s hoàn tất đăng nhập rồi về Tổng quan..."
+                    )
                 self.append_log(wait_msg)
                 self.dashboard_tab.set_sync_feedback(wait_msg, state="info")
-
-                def _after_delay() -> None:
-                    self._release_recovery_wake_later(prof.id, delay_ms=0)
-                    self._process_next_batch_start()
-
-                QTimer.singleShot(delay_s * 1000, _after_delay)
+                QTimer.singleShot(delay_s * 1000, self._process_next_batch_start)
             else:
-                self._release_recovery_wake_later(prof.id, delay_ms=1500 if ok_started else 0)
                 self._process_next_batch_start()
 
         def _on_started(state: ProfileRuntimeState) -> None:
             tab_ref = self._tabs_by_profile.get(prof.id)
             if tab_ref is not None:
                 tab_ref.attach_process(state.pid, state.wm_class)
+            if (
+                self._batch_start_active
+                and not self._app_closing
+                and not (cancel_ev is not None and cancel_ev.is_set())
+            ):
+                self._focus_profile_tab_by_id(prof.id)
             self._poll_cdp_page_title(prof.id)
             self._refresh_all_ui()
 
@@ -2165,7 +2244,7 @@ class MainWindow(QMainWindow):
         if not self._home_active:
             self._activate_profile_tab(index)
 
-    # --- Page Reload, Extension Reload & GitHub Pull (with clear Popup feedback) ---
+    # --- Page Reload, Extension Reload & GitHub Pull (Status Banner + Activity Log, no blocking popups) ---
 
     def reload_profile_page(self, profile_id: str) -> None:
         prof = self._find_profile(profile_id)
@@ -2182,18 +2261,31 @@ class MainWindow(QMainWindow):
         if prof is None:
             return
         self.append_log(f"[{prof.name}] Đang reload extension...")
+        self.dashboard_tab.set_sync_feedback(
+            f"[{prof.name}] Đang reload extension...", state="info"
+        )
 
         def _done(res: tuple[bool, str]) -> None:
             ok, msg = res
-            if ok:
-                QMessageBox.information(self, f"Reload Extension — {prof.name}", msg)
-            else:
-                QMessageBox.warning(self, f"Reload Extension — {prof.name}", msg)
+            now_str = datetime.now().strftime("%H:%M:%S")
+            prefix = "[OK]" if ok else "[Lỗi]"
+            self.append_log(f"{prefix} [{prof.name}] {msg}")
+            self.dashboard_tab.set_sync_feedback(
+                f"[{now_str}] {prof.name}: {msg}", state="ok" if ok else "error"
+            )
+            self._refresh_all_ui()
+
+        def _err(err: str) -> None:
+            self.append_log(f"[Lỗi] [{prof.name}] Reload extension thất bại: {err}")
+            self.dashboard_tab.set_sync_feedback(
+                f"[{prof.name}] Reload extension lỗi: {err}", state="error"
+            )
             self._refresh_all_ui()
 
         self._run_worker(
             self._browser_manager.reload_extension,
             on_ok=_done,
+            on_err=_err,
             app_config=self._config,
             profile=prof,
             source="reload_single",
@@ -2201,7 +2293,9 @@ class MainWindow(QMainWindow):
 
     def _run_batch_reload_worker(
         self,
-        task_fn: Callable[[Callable[[str], None], Callable[[str, bool], None]], Any],
+        task_fn: Callable[
+            [Callable[[str], None], Callable[[str, bool], None], Callable[[str], None]], Any
+        ],
         *,
         on_ok: Callable[[Any], None],
         on_err: Callable[[str], None],
@@ -2217,6 +2311,7 @@ class MainWindow(QMainWindow):
             lambda msg: self.dashboard_tab.set_sync_feedback(msg, state="info")
         )
         worker.wake_profile.connect(self._set_profile_wake_from_worker)
+        worker.focus_profile.connect(self._focus_profile_tab_by_id)
         worker.finished_ok.connect(on_ok)
         worker.failed.connect(on_err)
         worker.finished.connect(_cleanup)
@@ -2229,7 +2324,6 @@ class MainWindow(QMainWindow):
             msg = "Hiện chưa có profile nào đang chạy để reload extension."
             self.append_log(msg)
             self.dashboard_tab.set_sync_feedback(msg, state="info")
-            QMessageBox.information(self, "Reload All Extensions", msg)
             return
 
         cancel_ev = threading.Event()
@@ -2238,13 +2332,15 @@ class MainWindow(QMainWindow):
         self.dashboard_tab.set_reload_all_busy(True)
         init_msg = (
             f"Đang reload lần lượt {len(running)} profile đang chạy "
-            f"(chờ tải xong + nghỉ {delay_s}s mỗi profile)..."
+            f"(hiển thị tab đang tải, chờ tải xong + {delay_s}s mỗi profile rồi về Tổng quan)..."
         )
         self.dashboard_tab.set_sync_feedback(init_msg, state="info")
         self.append_log(init_msg)
 
         def _task(
-            progress_cb: Callable[[str], None], wake_cb: Callable[[str, bool], None]
+            progress_cb: Callable[[str], None],
+            wake_cb: Callable[[str, bool], None],
+            focus_cb: Callable[[str], None],
         ) -> dict[str, tuple[bool, str]]:
             return self._browser_manager.reload_all_extensions(
                 self._config,
@@ -2252,6 +2348,7 @@ class MainWindow(QMainWindow):
                 delay_seconds=delay_s,
                 progress_cb=progress_cb,
                 wake_cb=wake_cb,
+                focus_cb=focus_cb,
                 cancel_event=cancel_ev,
             )
 
@@ -2266,21 +2363,19 @@ class MainWindow(QMainWindow):
                 summary = f"Đã hủy Reload All ({ok_cnt}/{total} profile đã reload)."
                 self.append_log(summary)
                 self.dashboard_tab.set_sync_feedback(summary, state="info")
-                self._refresh_all_ui()
-                return
-            summary = f"Hoàn tất reload extension: {ok_cnt}/{total} profile thành công ({now_str})."
-            self.append_log(summary)
-            failed_lines = [msg for ok, msg in results.values() if not ok]
-            if failed_lines:
-                self.dashboard_tab.set_sync_feedback(summary, state="error")
-                QMessageBox.warning(
-                    self,
-                    "Reload All Extensions",
-                    summary + "\n\nChi tiết lỗi:\n" + "\n".join(failed_lines),
-                )
             else:
-                self.dashboard_tab.set_sync_feedback(summary, state="ok")
-                QMessageBox.information(self, "Reload All Extensions", summary)
+                summary = (
+                    f"Hoàn tất reload extension: {ok_cnt}/{total} profile thành công ({now_str})."
+                )
+                self.append_log(summary)
+                failed_lines = [msg for ok, msg in results.values() if not ok]
+                for err_line in failed_lines:
+                    self.append_log(f"  [Lỗi reload] {err_line}")
+                self.dashboard_tab.set_sync_feedback(
+                    summary, state="error" if failed_lines else "ok"
+                )
+            if not self._app_closing:
+                self.show_dashboard()
             self._refresh_all_ui()
 
         def _err(err: str) -> None:
@@ -2289,7 +2384,9 @@ class MainWindow(QMainWindow):
                 self._batch_reload_cancel = None
             self.dashboard_tab.set_sync_feedback(f"Reload All lỗi: {err}", state="error")
             self.append_log(f"[Lỗi] Reload All thất bại: {err}")
-            QMessageBox.warning(self, "Reload All Extensions", f"Reload All thất bại:\n{err}")
+            if not self._app_closing:
+                self.show_dashboard()
+            self._refresh_all_ui()
 
         self._run_batch_reload_worker(_task, on_ok=_done, on_err=_err)
 
@@ -2313,7 +2410,9 @@ class MainWindow(QMainWindow):
         self.append_log("Đang pull phiên bản extension mới nhất từ GitHub...")
 
         def _task(
-            progress_cb: Callable[[str], None], wake_cb: Callable[[str, bool], None]
+            progress_cb: Callable[[str], None],
+            wake_cb: Callable[[str, bool], None],
+            focus_cb: Callable[[str], None],
         ) -> tuple[SyncResult, dict[str, tuple[bool, str]]]:
             sync_res = GitHubExtensionSync.sync(self._config.extension)
             reload_res: dict[str, tuple[bool, str]] = {}
@@ -2328,6 +2427,7 @@ class MainWindow(QMainWindow):
                     delay_seconds=delay_s,
                     progress_cb=progress_cb,
                     wake_cb=wake_cb,
+                    focus_cb=focus_cb,
                     cancel_event=cancel_ev,
                 )
             return sync_res, reload_res
@@ -2347,7 +2447,8 @@ class MainWindow(QMainWindow):
                 self.dashboard_tab.set_sync_feedback(
                     f"Pull thất bại lúc {now_str}: {err_txt}", state="error"
                 )
-                QMessageBox.warning(self, "Pull Extension thất bại", err_txt)
+                if not self._app_closing:
+                    self.show_dashboard()
                 self._refresh_all_ui()
                 return
 
@@ -2360,40 +2461,30 @@ class MainWindow(QMainWindow):
             else:
                 git_status = f"Đã ở phiên bản mới nhất ({sync_res.new_commit})"
 
-            lines = [
-                f"{ver_txt}",
-                f"Trạng thái Git: {git_status}",
-            ]
-            if sync_res.commit_message:
-                lines.append(f"Commit: {sync_res.commit_message}")
-
             failed_reloads: list[str] = []
-            if reload_res:
-                ok_cnt = sum(1 for ok, _ in reload_res.values() if ok)
-                lines.append(
-                    f"Reload Extension: {ok_cnt}/{len(reload_res)} profile đang chạy thành công."
-                )
-                failed_reloads = [msg for ok, msg in reload_res.values() if not ok]
-                if failed_reloads:
-                    lines.append("\nLỗi reload:\n" + "\n".join(failed_reloads))
-            else:
-                lines.append("Reload Extension: Chưa có profile nào đang chạy.")
-
             banner_txt = f"[{now_str}] {ver_txt} · {git_status}"
             if reload_res:
                 ok_cnt = sum(1 for ok, _ in reload_res.values() if ok)
                 banner_txt += f" · Reload {ok_cnt}/{len(reload_res)}"
+                failed_reloads = [msg for ok, msg in reload_res.values() if not ok]
+                for err_line in failed_reloads:
+                    self.append_log(f"  [Lỗi reload] {err_line}")
+            else:
+                banner_txt += " · Chưa có profile đang chạy"
+
+            if sync_res.commit_message:
+                self.append_log(f"  [commit] {sync_res.commit_message}")
+            if cancel_ev.is_set():
+                banner_txt += " (đã hủy giữa chừng)"
 
             self.append_log(f"[OK] {banner_txt}")
             self.dashboard_tab.set_sync_feedback(
-                banner_txt, state="error" if failed_reloads else "ok"
+                banner_txt,
+                state="info" if cancel_ev.is_set() else ("error" if failed_reloads else "ok"),
             )
+            if reload_res and not self._app_closing:
+                self.show_dashboard()
             self._refresh_all_ui()
-
-            if failed_reloads:
-                QMessageBox.warning(self, "Pull & Reload hoàn tất (có cảnh báo)", "\n".join(lines))
-            else:
-                QMessageBox.information(self, "Pull & Reload thành công", "\n".join(lines))
 
         def _err(err: str) -> None:
             self.dashboard_tab.set_pull_busy(False)
@@ -2401,7 +2492,9 @@ class MainWindow(QMainWindow):
                 self._batch_reload_cancel = None
             self.dashboard_tab.set_sync_feedback(f"Pull & Reload lỗi: {err}", state="error")
             self.append_log(f"[Lỗi] Pull & Reload thất bại: {err}")
-            QMessageBox.warning(self, "Pull & Reload thất bại", str(err))
+            if not self._app_closing:
+                self.show_dashboard()
+            self._refresh_all_ui()
 
         self._run_batch_reload_worker(_task, on_ok=_done, on_err=_err)
 

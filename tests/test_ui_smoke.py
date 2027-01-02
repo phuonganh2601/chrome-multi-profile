@@ -81,7 +81,7 @@ def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path) -> None:
         assert win.tab_bar.isHidden()
         assert not win.log_drawer.isVisible()
 
-        # Open 4 profile tabs: Portrait shows 1 full-width tab + Dropdown switcher, Landscape shows tab_bar + 1/3 width H-scroll
+        # Open 4 profile tabs: Portrait shows 1 full-width tab + Dropdown + [<][>] buttons, Landscape shows tab_bar + 1/3 width H-scroll
         p_ids = [p.id for p in win._config.profiles[:4]]
         for p in win._config.profiles[:4]:
             win._register_browser_tab(p)
@@ -89,6 +89,8 @@ def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path) -> None:
         win._activate_profile_tab(0)
         assert win.visible_profile_ids() == [p_ids[0]]
         assert "(1/4)" in win.portrait_tab_btn.text()
+        assert not win.portrait_tab_prev_btn.isHidden()
+        assert not win.portrait_tab_next_btn.isHidden()
         assert not win.portrait_tab_close_btn.isHidden()
         assert win._tabs_by_profile[p_ids[0]].maximumWidth() > 700  # freely resizable in portrait
         assert (
@@ -96,9 +98,32 @@ def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path) -> None:
             == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
 
+        # Verify Portrait [<] and [>] tab jump navigation (wrap-around + jump from Home)
+        win.navigate_next_profile_tab()
+        assert win.visible_profile_ids() == [p_ids[1]]
+        assert "(2/4)" in win.portrait_tab_btn.text()
+        win.navigate_prev_profile_tab()
+        assert win.visible_profile_ids() == [p_ids[0]]
+        win.navigate_prev_profile_tab()  # wrap 0 -> 3
+        assert win.visible_profile_ids() == [p_ids[3]]
+        assert "(4/4)" in win.portrait_tab_btn.text()
+        win.navigate_next_profile_tab()  # wrap 3 -> 0
+        assert win.visible_profile_ids() == [p_ids[0]]
+        win.show_dashboard()
+        assert win._home_active is True
+        win.navigate_next_profile_tab()  # from Home -> first tab
+        assert win._home_active is False
+        assert win.visible_profile_ids() == [p_ids[0]]
+        win.show_dashboard()
+        win.navigate_prev_profile_tab()  # from Home -> last tab
+        assert win._home_active is False
+        assert win.visible_profile_ids() == [p_ids[3]]
+
         win.toggle_orientation()
         assert win._is_portrait is False
         assert win.portrait_tab_btn.isHidden()
+        assert win.portrait_tab_prev_btn.isHidden()
+        assert win.portrait_tab_next_btn.isHidden()
         assert win.portrait_tab_close_btn.isHidden()
         assert not win.tab_bar.isHidden()
         assert (
@@ -111,7 +136,7 @@ def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path) -> None:
             assert win._tabs_by_profile[pid].minimumWidth() == expected_pane_w
             assert win._tabs_by_profile[pid].maximumWidth() == expected_pane_w
 
-        # Switch back to Portrait -> returns to 700px at (0, 0) with 1 visible pane & Dropdown updated
+        # Switch back to Portrait -> returns to 700px at (0, 0) with 1 visible pane & Dropdown + [<][>] visible
         win.tab_bar.setCurrentIndex(3)
         win._activate_profile_tab(3)
         win.toggle_orientation()
@@ -120,6 +145,8 @@ def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path) -> None:
         assert win.visible_profile_ids() == [p_ids[3]]
         assert "(4/4)" in win.portrait_tab_btn.text()
         assert not win.portrait_tab_btn.isHidden()
+        assert not win.portrait_tab_prev_btn.isHidden()
+        assert not win.portrait_tab_next_btn.isHidden()
         assert win.tab_bar.isHidden()
 
         # Verify manual 1:1 right-edge resize tracks cursor delta accurately (no jump to max right)
@@ -153,9 +180,11 @@ def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path) -> None:
         win.dashboard_tab.set_pull_busy(False)
         assert win.dashboard_tab.pull_reload_btn.isEnabled()
 
-        # Clean up test-registered tabs
+        # Clean up test-registered tabs -> [<][>] hidden when 0 tabs open
         for pid in list(win._tabs_by_profile.keys()):
             win._remove_browser_tab(pid)
+        assert win.portrait_tab_prev_btn.isHidden()
+        assert win.portrait_tab_next_btn.isHidden()
 
         # Verify web-title tab label formatting
         assert _format_web_tab_title("Tôn Thái", "Profile 1") == "Tôn Thái"
@@ -178,6 +207,8 @@ def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path) -> None:
         assert not get_icon("win_max").isNull()
         assert not get_icon("win_restore").isNull()
         assert not get_icon("chevron_down").isNull()
+        assert not get_icon("chevron_left").isNull()
+        assert not get_icon("chevron_right").isNull()
     finally:
         win.close()
 
@@ -267,7 +298,7 @@ def test_profile_and_settings_dialogs_save_real_enums_to_disk(qapp, tmp_path: Pa
         sdlg.portrait_width_spin.setValue(760)
         sdlg.throttle_hidden_chk.setChecked(False)
         sdlg.auto_reload_crash_chk.setChecked(False)
-        assert sdlg.batch_delay_spin.value() == 10
+        assert sdlg.batch_delay_spin.value() == 5
         sdlg.batch_delay_spin.setValue(15)
         sdlg._on_save()
         saved_cfg = sdlg.get_config()
@@ -396,18 +427,28 @@ def test_sequential_batch_start_and_reload_queues(
 ) -> None:
     import threading
     from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QMessageBox
     from cmp_app.browser.process_manager import ProfileRuntimeState, ProfileStatus
+    from cmp_app.github_ext.sync_manager import GitHubExtensionSync, SyncResult
 
     store = ConfigStore(data_dir=tmp_path)
     cfg = store.load()
+    assert cfg.batch_delay_seconds == 5  # new default is 5s
     cfg.profiles[0].name = "P1"
     p2 = store.add_profile(cfg, ProfileConfig(name="P2"))
     p3 = store.add_profile(cfg, ProfileConfig(name="P3"))
-    cfg.batch_delay_seconds = 10
+    cfg.extension.github_repo_url = "https://github.com/example/ext.git"
     store.save(cfg)
 
     win = MainWindow(config_store=store)
     try:
+        # Guard: completion of Start All, Reload All, Pull & Reload, and Reload Single must NOT show QMessageBox!
+        def _forbid_popup(*args, **kwargs):
+            raise AssertionError(f"Unexpected blocking QMessageBox popup: {args}")
+
+        monkeypatch.setattr(QMessageBox, "information", _forbid_popup)
+        monkeypatch.setattr(QMessageBox, "warning", _forbid_popup)
+
         events: list[tuple] = []
 
         # Run workers synchronously so we assert exact sequential order deterministically
@@ -421,14 +462,32 @@ def test_sequential_batch_start_and_reload_queues(
                     on_err(str(exc))
             return None
 
+        def _sync_run_batch_reload(task_fn, *, on_ok, on_err):
+            try:
+                res = task_fn(
+                    lambda msg: win.dashboard_tab.set_sync_feedback(msg, state="info"),
+                    win._set_profile_wake_from_worker,
+                    win._focus_profile_tab_by_id,
+                )
+                on_ok(res)
+            except Exception as exc:
+                on_err(str(exc))
+            return None
+
         monkeypatch.setattr(win, "_run_worker", _sync_run_worker)
+        monkeypatch.setattr(win, "_run_batch_reload_worker", _sync_run_batch_reload)
         monkeypatch.setattr(win, "_poll_cdp_page_title", lambda _pid: None)
 
         def _fake_start(app_config, profile, **_kw):
+            # Must be visibly displaying THIS profile tab while starting!
+            assert win._home_active is False
+            assert win.visible_profile_ids() == [profile.id]
             events.append(("start", profile.name))
             return ProfileRuntimeState(profile_id=profile.id, status=ProfileStatus.RUNNING, pid=100)
 
         def _fake_wait_load(profile, timeout=30.0, cancel_event=None):
+            assert win._home_active is False
+            assert win.visible_profile_ids() == [profile.id]
             events.append(("wait_load", profile.name))
             return True, "https://example.com"
 
@@ -438,67 +497,93 @@ def test_sequential_batch_start_and_reload_queues(
         delays_scheduled: list[int] = []
 
         def _fake_single_shot(ms: int, fn):
-            if ms >= 5000:
+            if ms >= 1000:
+                # Tab must still be visibly shown during the post-load delay (even for the last profile!)
+                assert win._home_active is False
                 delays_scheduled.append(ms)
                 events.append(("delay_ms", ms))
             fn()
 
         monkeypatch.setattr(QTimer, "singleShot", _fake_single_shot)
 
-        # 1. Start All runs strictly sequentially (P1 -> load -> 10s -> P2 -> load -> 10s -> P3 -> load)
-        #    and MUST keep user on Dashboard (_home_active stays True)
+        # 1. Start All runs strictly sequentially, shows each loading tab + waits 5s (including P3),
+        #    and automatically returns to Home (_home_active == True) at the end!
         assert win._home_active is True
         win.start_all_profiles()
         assert win._home_active is True
         assert win._batch_start_active is False
-        assert delays_scheduled == [10000, 10000]
+        assert delays_scheduled == [5000, 5000, 5000]
         assert events == [
             ("start", "P1"),
             ("wait_load", "P1"),
-            ("delay_ms", 10000),
+            ("delay_ms", 5000),
             ("start", "P2"),
             ("wait_load", "P2"),
-            ("delay_ms", 10000),
+            ("delay_ms", 5000),
             ("start", "P3"),
             ("wait_load", "P3"),
+            ("delay_ms", 5000),
         ]
 
-        # 2. Reload All runs strictly sequentially in config order, wakes/sleeps hidden tabs,
-        #    waits delay between profiles (not after last), and honors cancel_event!
+        # 2. Reload All & Pull & Reload focus each tab sequentially, wait delay (including last),
+        #    return to Home at the end, and show status banner WITHOUT any QMessageBox popup!
         reload_events: list[tuple] = []
-        wake_events: list[tuple[str, bool]] = []
+        focused_during_reload: list[str] = []
         running_ids = [cfg.profiles[0].id, p2.id, p3.id]
         monkeypatch.setattr(win._browser_manager, "list_running_ids", lambda: list(running_ids))
 
         def _fake_reload_ext(app_config, profile, **kwargs):
+            assert win._home_active is False
+            assert win.visible_profile_ids() == [profile.id]
+            focused_during_reload.append(profile.id)
             reload_events.append(("reload", profile.name, kwargs.get("source")))
             return True, f"[{profile.name}] OK"
 
         monkeypatch.setattr(win._browser_manager, "reload_extension", _fake_reload_ext)
+        win._config.batch_delay_seconds = 0  # fast deterministic check via MainWindow
 
-        # Use short 0.05s delay to verify ordering + no trailing sleep
-        res = win._browser_manager.reload_all_extensions(
-            win._config,
-            source="pull_and_reload",
-            delay_seconds=0.05,
-            wake_cb=lambda pid, w: wake_events.append((pid, w)),
+        win.reload_all_extensions()
+        assert win._home_active is True  # returned to Home!
+        assert focused_during_reload == running_ids
+        assert reload_events == [
+            ("reload", "P1", "reload_all"),
+            ("reload", "P2", "reload_all"),
+            ("reload", "P3", "reload_all"),
+        ]
+        assert "3/3" in win.dashboard_tab.sync_feedback_lbl.text()
+
+        # Pull & Reload also focuses sequentially, returns Home, and pops NO QMessageBox
+        reload_events.clear()
+        focused_during_reload.clear()
+        monkeypatch.setattr(
+            GitHubExtensionSync,
+            "sync",
+            staticmethod(
+                lambda _ext: SyncResult(
+                    ok=True,
+                    changed=True,
+                    old_commit="1111111",
+                    new_commit="2222222",
+                    commit_message="feat: test",
+                )
+            ),
         )
-        assert list(res.keys()) == running_ids
+        win.pull_github_and_reload_all()
+        assert win._home_active is True
+        assert focused_during_reload == running_ids
         assert reload_events == [
             ("reload", "P1", "pull_and_reload"),
             ("reload", "P2", "pull_and_reload"),
             ("reload", "P3", "pull_and_reload"),
         ]
-        assert wake_events == [
-            (running_ids[0], True),
-            (running_ids[0], False),
-            (running_ids[1], True),
-            (running_ids[1], False),
-            (running_ids[2], True),
-            (running_ids[2], False),
-        ]
+        assert "2222222" in win.dashboard_tab.sync_feedback_lbl.text()
 
-        # Cancel mid-queue after P1 -> P2 and P3 must NOT be reloaded!
+        # Single reload_single_extension also uses status banner, NO QMessageBox
+        win._focus_profile_tab_by_id(running_ids[0])
+        win.reload_single_extension(running_ids[0])
+        assert "P1" in win.dashboard_tab.sync_feedback_lbl.text()
+
+        # 3. Direct manager focus_cb & cancel_event check
         reload_events.clear()
         cancel_ev = threading.Event()
 

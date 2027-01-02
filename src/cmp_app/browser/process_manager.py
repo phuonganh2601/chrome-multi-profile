@@ -709,9 +709,10 @@ class BrowserProcessManager:
         delay_seconds: float | None = None,
         progress_cb: Callable[[str], None] | None = None,
         wake_cb: Callable[[str, bool], None] | None = None,
+        focus_cb: Callable[[str], None] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> dict[str, tuple[bool, str]]:
-        """Reload shared extension sequentially (one profile at a time: wait page complete + delay_seconds)."""
+        """Reload shared extension sequentially: show profile, wait page complete + delay_seconds (including last)."""
         running_set = set(self.list_running_ids())
         targets = [p for p in app_config.profiles if p.id in running_set]
         if not targets:
@@ -730,7 +731,12 @@ class BrowserProcessManager:
                 self._log("Đã hủy hàng đợi reload hàng loạt.")
                 break
 
-            if wake_cb is not None:
+            if focus_cb is not None:
+                try:
+                    focus_cb(prof.id)
+                except Exception:
+                    pass
+            elif wake_cb is not None:
                 try:
                     wake_cb(prof.id, True)
                 except Exception:
@@ -754,13 +760,19 @@ class BrowserProcessManager:
                 results[prof.id] = res
             finally:
                 is_last = idx >= total
-                if not is_last and wait_sec > 0 and (cancel_event is None or not cancel_event.is_set()):
-                    next_name = targets[idx].name
+                if wait_sec > 0 and (cancel_event is None or not cancel_event.is_set()):
                     secs_int = int(round(wait_sec))
-                    msg = (
-                        f"Reload hàng loạt ({idx}/{total}): '{prof.name}' đã tải xong — "
-                        f"chờ {secs_int}s trước khi reload '{next_name}'..."
-                    )
+                    if is_last:
+                        msg = (
+                            f"Reload hàng loạt ({idx}/{total}): '{prof.name}' đã tải xong — "
+                            f"chờ {secs_int}s hoàn tất đăng nhập rồi về Tổng quan..."
+                        )
+                    else:
+                        next_name = targets[idx].name
+                        msg = (
+                            f"Reload hàng loạt ({idx}/{total}): '{prof.name}' đã tải xong — "
+                            f"chờ {secs_int}s trước khi reload '{next_name}'..."
+                        )
                     self._log(msg)
                     if progress_cb is not None:
                         progress_cb(msg)

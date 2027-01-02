@@ -183,7 +183,7 @@ class AppConfig:
     portrait_width: int = 700
     throttle_hidden_tabs: bool = True
     auto_reload_on_crash: bool = True
-    batch_delay_seconds: int = 10
+    batch_delay_seconds: int = 5
     extension: ExtensionConfig = field(default_factory=ExtensionConfig)
     profiles: list[ProfileConfig] = field(default_factory=list)
 
@@ -202,7 +202,7 @@ class AppConfig:
         try:
             self.batch_delay_seconds = max(0, min(300, int(self.batch_delay_seconds)))
         except (TypeError, ValueError):
-            self.batch_delay_seconds = 10
+            self.batch_delay_seconds = 5
 
     def to_dict(self) -> dict[str, Any]:
         mode = (
@@ -239,7 +239,7 @@ class AppConfig:
             portrait_width=int(data.get("portrait_width", 700)),
             throttle_hidden_tabs=bool(data.get("throttle_hidden_tabs", True)),
             auto_reload_on_crash=bool(data.get("auto_reload_on_crash", True)),
-            batch_delay_seconds=int(data.get("batch_delay_seconds", 10)),
+            batch_delay_seconds=int(data.get("batch_delay_seconds", 5)),
             extension=ExtensionConfig.from_dict(data.get("extension")),
             profiles=profiles,
         )

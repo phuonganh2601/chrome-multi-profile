@@ -288,8 +288,8 @@ class SettingsDialog(QDialog):
         self.batch_delay_spin.setSuffix(" giây")
         self.batch_delay_spin.setFixedWidth(130)
         self.batch_delay_spin.setToolTip(
-            "Khi bấm Mở tất cả, Reload All hoặc Pull & Reload: làm lần lượt từng profile,\n"
-            "chờ trang web tải xong rồi nghỉ đúng số giây này trước khi sang profile tiếp theo (giảm tải CPU/RAM)."
+            "Khi bấm Mở tất cả, Reload All hoặc Pull & Reload: mở/hiển thị lần lượt từng profile,\n"
+            "chờ trang web tải xong rồi giữ hiển thị đúng số giây này để đăng nhập/render nhanh trước khi sang profile tiếp theo (cuối cùng tự về Tổng quan)."
         )
         mode_form.addRow("Chờ giữa các profile (hàng loạt):", self.batch_delay_spin)
 
